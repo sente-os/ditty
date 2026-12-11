@@ -1,0 +1,76 @@
+open Guitype
+module R = Reactive
+
+let headless app f () = Eio_main.run @@ fun _env -> Headless.run app f
+
+let results_open_and_reveal () =
+  let app () =
+    let said, say = R.create_signal "" in
+    let query, set_query = R.create_signal "" in
+    let chosen, choose = R.create_signal "" in
+    let item name : _ Results.item =
+      { icon = Type "text/plain"; name; detail = ""; group = ""; value = name }
+    in
+    let found () =
+      List.filter
+        (String.starts_with ~prefix:(R.get query))
+        [ "Alarm"; "Album"; "Save" ]
+    in
+    <Palette shown=true on_dismiss=(fun () -> R.set say "dismissed")>
+      <Results
+        icon=(Icon.Type "text/plain")
+        hint="Find"
+        query=(R.get query)
+        on_query=(R.set set_query)
+        items=(List.map item (found ()))
+        selected=(fun name -> String.equal name (R.get chosen))
+        on_select=(R.set choose)
+        on_open=(fun name -> R.set say ("opened " ^ name))
+        on_reveal=(fun name -> R.set say ("revealed " ^ name))
+        empty="No results"
+      />
+      <Label>(R.get said)</Label>
+    </Palette>
+  in
+  let said t text =
+    let label = "label \"" ^ text ^ "\"" in
+    Alcotest.(check bool)
+      text true
+      (List.exists
+         (fun line -> String.equal (String.trim line) label)
+         (String.split_on_char '\n' (Headless.screen t)))
+  in
+  headless app
+    (fun t ->
+      Headless.edit t "Al";
+      Headless.press t "Album";
+      said t "opened Album";
+      Headless.key t Up;
+      Headless.key t (Command Enter);
+      said t "revealed Alarm";
+      Headless.key t Enter;
+      said t "opened Alarm";
+      Headless.key t Down;
+      Headless.key t Down;
+      Headless.key t Enter;
+      said t "opened Album";
+      Headless.key t (Command (Typed '1'));
+      said t "opened Alarm";
+      Headless.key t (Command (Typed '9'));
+      said t "opened Alarm";
+      Headless.edit t "Nothing";
+      Headless.press t "No results";
+      said t "opened Alarm";
+      Headless.close t "";
+      said t "dismissed")
+    ()
+
+let () =
+  Alcotest.run "results"
+    [
+      ( "views",
+        [
+          Alcotest.test_case "results open and reveal" `Quick
+            results_open_and_reveal;
+        ] );
+    ]

@@ -3,6 +3,7 @@ module R = Reactive
 module Museum = Player.Museum
 module Skin_folder = Player.Skin_folder
 module Style = Visualiser.Style
+module Covers = Views.Covers
 
 type page = Skins | Museum | In_turn | Styles
 
@@ -174,7 +175,7 @@ let own_page (skins : skins) ~files ~refresh ~words =
       empty
     />
     <Separator />
-    <Column margin=true>
+    <Column margin=Window_spacing>
       <Row>
         <Label truncate=true>(said ())</Label>
         <Button on_click=skins.load>"Load skin…"</Button>
@@ -382,7 +383,7 @@ let museum_page ~mono_clock ~fetch (skins : skins) ~files ~shown ~words =
       empty=(empty ())
     />
     <Separator />
-    <Column margin=true>
+    <Column margin=Window_spacing>
       <Row>
         <Label truncate=true>(said ())</Label>
         <Show when_=(failed ())>
@@ -457,7 +458,7 @@ let styles_page (styles : styles) ~among ~empty ~words ~on_delete =
       empty=(empty ())
     />
     <Separator />
-    <Column margin=true>
+    <Column margin=Window_spacing>
       <Row>
         <Checkbox checked=(R.get styles.turns) on_toggle=styles.set_turns>
           "Change by itself"
@@ -571,9 +572,10 @@ let window ~mono_clock ~fetch ~page skins (styles : styles) ~on_drop ~on_close =
     ]
   in
   let search =
-    <Text_field
-      label="Search:" width=15. text=(R.get words) on_change=(R.set set_words)
-    />
+    <Frame width=(Exactly 19.)>
+      <Text_field label="Search:" text=(R.get words) on_change=(R.set set_words)
+      />
+    </Frame>
   in
   let has list () = match R.get list with [] -> false | _ :: _ -> true in
   let toolbar =
@@ -596,7 +598,7 @@ let window ~mono_clock ~fetch ~page skins (styles : styles) ~on_drop ~on_close =
   <Window
     title="Skins and visuals"
     size
-    margin=false
+    margin=No_spacing
     toolbar
     shortcuts
     on_drop

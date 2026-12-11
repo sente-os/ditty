@@ -3,6 +3,7 @@
  (libraries
   guitype
   looks
+  results
   media_kit
   player
   visualiser

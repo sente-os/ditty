@@ -1831,21 +1831,24 @@ let player ~mono_clock =
     start place
   in
   <Palette
+    margin=No_spacing
     shown=(R.get finding)
-    icon=(File Sys.executable_name)
-    hint="Find a song in the playlist"
-    query=(R.get words)
-    on_dismiss=(fun () -> R.set set_finding false)
-    on_query=(fun text ->
-               R.set set_words text;
-               R.set set_chosen None)>
-    <Results
-      items=(List.map result (R.get found))
-      selected=(fun place -> Option.equal Int.equal (R.get best) (Some place))
-      on_select=(fun place -> R.set set_chosen (Some place))
-      on_open=play_found
-      empty="No such song in the playlist"
-    />
+    on_dismiss=(fun () -> R.set set_finding false)>
+    <Frame width=(Exactly 44.)>
+      <Results
+        icon=(Icon.File Sys.executable_name)
+        hint="Find a song in the playlist"
+        query=(R.get words)
+        on_query=(fun text ->
+                   R.set set_words text;
+                   R.set set_chosen None)
+        items=(List.map result (R.get found))
+        selected=(fun place -> Option.equal Int.equal (R.get best) (Some place))
+        on_select=(fun place -> R.set set_chosen (Some place))
+        on_open=play_found
+        empty="No such song in the playlist"
+      />
+    </Frame>
   </Palette>;
   let asked, set_asked = R.create_signal ~equals:String.equal "" in
   let answer, set_answer = R.create_signal `Asking in
@@ -1922,25 +1925,28 @@ let player ~mono_clock =
       (Playlist.place_of url (R.get list))
   in
   <Palette
+    margin=No_spacing
     shown=(R.get seeking)
-    icon=(File Sys.executable_name)
-    hint="Find a radio station"
-    query=(R.get asked)
-    on_dismiss=(fun () -> R.set set_seeking false)
-    on_query=(fun text ->
-               R.set set_asked text;
-               R.set choose_station None)>
-    <Results
-      items=(List.map station_result (stations ()))
-      selected=(fun url ->
-                 Option.equal String.equal (R.get best_station) (Some url))
-      on_select=(fun url -> R.set choose_station (Some url))
-      on_open=play_station
-      empty=(match R.get answer with
-            | `Asking -> "Asking Radio Browser…"
-            | `Failed -> "Radio Browser cannot be reached"
-            | `Found _ -> "No such station")
-    />
+    on_dismiss=(fun () -> R.set set_seeking false)>
+    <Frame width=(Exactly 44.)>
+      <Results
+        icon=(Icon.File Sys.executable_name)
+        hint="Find a radio station"
+        query=(R.get asked)
+        on_query=(fun text ->
+                   R.set set_asked text;
+                   R.set choose_station None)
+        items=(List.map station_result (stations ()))
+        selected=(fun url ->
+                   Option.equal String.equal (R.get best_station) (Some url))
+        on_select=(fun url -> R.set choose_station (Some url))
+        on_open=play_station
+        empty=(match R.get answer with
+              | `Asking -> "Asking Radio Browser…"
+              | `Failed -> "Radio Browser cannot be reached"
+              | `Found _ -> "No such station")
+      />
+    </Frame>
   </Palette>;
   let visualiser () =
     let show = styles_in_turn () in
@@ -2112,7 +2118,7 @@ let player ~mono_clock =
         <Window
           title="Visualiser full screen"
           size
-          margin=false
+          margin=No_spacing
           shortcuts=escape
           full_screen=(R.get full)
           on_close=(closed turn_full)>

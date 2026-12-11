@@ -1,0 +1,146 @@
+open Guitype
+module R = Reactive
+module Covers = Views.Covers
+
+let check = Alcotest.(check string)
+let headless app f () = Eio_main.run @@ fun _env -> Headless.run app f
+
+let window ?(title = "Test") children =
+  <Window title on_close=(fun () -> ())>children</Window>
+
+let shown t expected =
+  check "shown"
+    (String.concat "\n"
+       ("window \"Test\"" :: List.map (fun line -> "  " ^ line) expected))
+    (Headless.screen t)
+
+let shelf covers =
+  let covers, set_covers = R.create_signal covers in
+  let selected, set_selected = R.create_signal None in
+  let said = ref [] in
+  let say verb title = said := (verb ^ " " ^ title) :: !said in
+  let app () =
+    let cover title : _ Covers.cover =
+      { title; picture = None; icon = None; note = ""; value = title }
+    in
+    window
+      <Covers
+        covers=(List.map cover (R.get covers))
+        selected=(fun title ->
+                   Option.equal String.equal (R.get selected) (Some title))
+        on_select=(fun title ->
+                    R.set set_selected title;
+                    say "selected" (Option.value title ~default:"none"))
+        on_open=(say "opened")
+        on_delete=(say "deleted")
+        empty={ title = "No games"; hint = "Add one" }
+      />
+  in
+  let heard () =
+    let heard = List.rev !said in
+    said := [];
+    heard
+  in
+  (app, set_covers, heard)
+
+let heard_is heard expected =
+  Alcotest.(check (list string)) "heard" expected (heard ())
+
+let shelf_shows t text =
+  shown t
+    [
+      "scroll";
+      ("  canvas" ^ if String.equal text "" then "" else " \"" ^ text ^ "\"");
+    ]
+
+let covers_act_on_what_is_shown () =
+  let app, set_covers, heard = shelf [ "Aladdin"; "Contra" ] in
+  headless app
+    (fun t ->
+      shelf_shows t "Aladdin Contra";
+      R.set set_covers [ "Contra" ];
+      Headless.press t "Aladdin";
+      heard_is heard [ "selected Aladdin" ];
+      Headless.key t Delete;
+      heard_is heard [];
+      shelf_shows t "Contra";
+      Headless.double_press t "Contra";
+      heard_is heard [ "opened Contra" ];
+      R.set set_covers [];
+      Headless.settle t;
+      shelf_shows t "No games Add one")
+    ()
+
+let covers_go_by_the_keys () =
+  let app, _, heard = shelf [ "A"; "B"; "C" ] in
+  let after keys expected t =
+    List.iter (Headless.key t) keys;
+    heard_is heard expected
+  in
+  headless app
+    (fun t ->
+      after [ Enter; Delete ] [] t;
+      after [ Right ] [ "selected A" ] t;
+      after [ Left; Up ] [ "selected A"; "selected A" ] t;
+      after [ Down; Right; Right ]
+        [ "selected B"; "selected C"; "selected C" ]
+        t;
+      after [ Home; Enter ] [ "selected A"; "opened A" ] t;
+      after [ End; Delete ] [ "selected C"; "deleted C" ] t;
+      Headless.press_at t ~x:0.01 ~y:0.5;
+      heard_is heard [ "selected none" ])
+    ()
+
+let covers_draw_what_is_seen () =
+  let all = List.init 20 (Printf.sprintf "c%02d") in
+  let covers, set_covers = R.create_signal all in
+  let asked = ref 0 in
+  let app () =
+    let cover title : _ Covers.cover =
+      { title; picture = None; icon = None; note = ""; value = title }
+    in
+    window
+      <Covers
+        covers=(List.map cover (R.get covers))
+        selected=(fun _ -> false)
+        on_select=(fun (_ : string option) -> ())
+        on_open=(fun (_ : string) -> ())
+        on_end=(fun () -> incr asked)
+      />
+  in
+  let shows t from to_ =
+    shelf_shows t
+      (String.concat " " (List.filteri (fun i _ -> i >= from && i <= to_) all))
+  in
+  let asked_is name expected = Alcotest.(check int) name expected !asked in
+  headless app
+    (fun t ->
+      asked := 0;
+      Headless.scroll t ~top:0. ~bottom:181.;
+      shows t 0 1;
+      asked_is "the end is far" 0;
+      Headless.scroll t ~top:1825. ~bottom:2000.;
+      shows t 9 12;
+      Headless.scroll t ~top:3450. ~bottom:3631.;
+      asked_is "the end is near" 1;
+      R.set set_covers (all @ [ "more" ]);
+      Headless.settle t;
+      asked_is "and is still, after one more" 2;
+      R.set set_covers [];
+      Headless.settle t;
+      asked_is "none has no end" 2)
+    ()
+
+let () =
+  Alcotest.run "views"
+    [
+      ( "views",
+        [
+          Alcotest.test_case "covers act on what is shown" `Quick
+            covers_act_on_what_is_shown;
+          Alcotest.test_case "covers go by the keys" `Quick
+            covers_go_by_the_keys;
+          Alcotest.test_case "covers draw what is seen" `Quick
+            covers_draw_what_is_seen;
+        ] );
+    ]
