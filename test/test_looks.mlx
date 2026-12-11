@@ -1,0 +1,204 @@
+(* The window skins and visuals are chosen in, used as a person would. *)
+
+open Guitype
+module R = Reactive
+module Style = Visualiser.Style
+
+(* A folder of its own, gone after. *)
+let in_folders f =
+  let root = Filename.temp_dir "ditty" "looks" in
+  let sub name =
+    let path = Filename.concat root name in
+    Sys.mkdir path 0o755;
+    path
+  in
+  let folder = sub "skins" and cache = sub "cache" in
+  Fun.protect
+    (fun () -> f ~folder ~cache)
+    ~finally:(fun () ->
+      List.iter
+        (fun folder ->
+          Array.iter
+            (fun name -> Sys.remove (Filename.concat folder name))
+            (Sys.readdir folder);
+          Sys.rmdir folder)
+        [ folder; cache ];
+      Sys.rmdir root)
+
+let write path data =
+  Out_channel.with_open_bin path (fun file -> output_string file data)
+
+let id n = Printf.sprintf "%032x" n
+
+let page first count =
+  let node n =
+    Printf.sprintf {|{"md5":"%s","filename":"Skin %d.wsz","nsfw":false}|} (id n)
+      n
+  in
+  Printf.sprintf {|{"data":{"skins":{"nodes":[%s]}}}|}
+    (String.concat "," (List.init count (fun i -> node (first + i))))
+
+let has part text = Option.is_some (Player.Cover.find part text)
+
+type opened = {
+  t : Headless.t;
+  asked : string list ref;  (** Of the museum. *)
+  worn : string option R.accessor;
+  in_turn : string list R.accessor;
+  shown : string list ref;
+  loads : int ref;  (** How often a skin's file was asked for. *)
+}
+
+let running ?(answer = fun _url -> Error "No network") f () =
+  Eio_main.run @@ fun env ->
+  in_folders @@ fun ~folder ~cache ->
+  let asked = ref [] in
+  let worn, set_worn = R.create_signal None in
+  let in_turn, set_in_turn = R.create_signal [ "Fog" ] in
+  let turns, set_turns = R.create_signal true in
+  let shown = ref [] and loads = ref 0 in
+  let style name : Style.t = { name; start = (fun ~seed:_ -> None) } in
+  let fetch ~url path =
+    Eio.Fiber.yield ();
+    asked := url :: !asked;
+    Result.map (write path) (answer url)
+  in
+  let app () =
+    Looks.window
+      ~mono_clock:(Eio.Stdenv.mono_clock env)
+      ~fetch ~page:Skins
+      {
+        folder;
+        cache;
+        worn;
+        wear = R.set set_worn;
+        load = (fun () -> incr loads);
+      }
+      {
+        all = [ style "Bars"; style "Fog"; style "Tunnel" ];
+        pictures = "/none";
+        in_turn;
+        set_in_turn = R.set set_in_turn;
+        turns;
+        set_turns = R.set set_turns;
+        show = (fun (style : Style.t) -> shown := style.name :: !shown);
+      }
+      ~on_drop:(fun (_ : string list) -> ())
+      ~on_close:(fun () -> ())
+  in
+  Headless.run app (fun t -> f { t; asked; worn; in_turn; shown; loads })
+
+let check_screen { t; _ } name parts =
+  let screen = Headless.screen t in
+  List.iter
+    (fun (part, there) ->
+      Alcotest.(check bool)
+        (Printf.sprintf "%s: %s\n%s" name part screen)
+        there (has part screen))
+    parts
+
+(* Until what it waits for, some of it on system threads, has come. *)
+let rec until ?(tries = 1000) ({ t; _ } as o) part =
+  Headless.settle t;
+  if has part (Headless.screen t) then ()
+  else if tries = 0 then Alcotest.failf "no %S in\n%s" part (Headless.screen t)
+  else (
+    Eio.Fiber.yield ();
+    until ~tries:(tries - 1) o part)
+
+let ones_own =
+  running (fun o ->
+      check_screen o "own"
+        [
+          ("My skins (1)", true);
+          ("Built-in skin (worn now)", true);
+          ("Bars", false);
+        ];
+      Alcotest.(check int) "the museum is not asked" 0 (List.length !(o.asked));
+      Headless.press o.t "Load skin…";
+      Alcotest.(check int) "a file is asked for" 1 !(o.loads))
+
+let museum url =
+  if has "graphql" url then
+    if has "offset%3A0" url then Ok (page 0 30)
+    else if has "offset%3A30" url then Ok (page 30 2)
+    else Error ("asked too far: " ^ url)
+  else Error "No such file"
+
+let the_museum =
+  running ~answer:museum (fun o ->
+      Headless.select o.t "Winamp Skin Museum";
+      (* Everything is seen, so the next page is asked for too. *)
+      until o "Skin 31";
+      check_screen o "both pages" [ ("Skin 0", true); ("Skin 29", true) ];
+      let before = List.length !(o.asked) in
+      Headless.select o.t "Shown in turn (1)";
+      Headless.select o.t "Winamp Skin Museum";
+      Headless.settle o.t;
+      Alcotest.(check int)
+        "coming back asks nothing" before (List.length !(o.asked));
+      Headless.press o.t "Skin 7";
+      Headless.press o.t "Wear";
+      until o "alert";
+      check_screen o "why not" [ ("No such file", true) ];
+      Headless.press o.t "OK";
+      Alcotest.(check (option string))
+        "and the one worn is kept" None (R.get o.worn))
+
+let no_museum =
+  running (fun o ->
+      Headless.select o.t "Winamp Skin Museum";
+      until o "The museum cannot be reached";
+      let before = List.length !(o.asked) in
+      Headless.press o.t "Try again";
+      Headless.settle o.t;
+      Alcotest.(check bool) "asked again" true (List.length !(o.asked) > before))
+
+let styles_in_turn =
+  running (fun o ->
+      Headless.select o.t "Shown in turn (1)";
+      check_screen o "in turn" [ ("\"Fog\"", true); ("Bars", false) ];
+      Headless.select o.t "All visuals (3)";
+      check_screen o "all" [ ("Bars Fog Tunnel", true) ];
+      Headless.edit o.t ~label:"Search:" "tun";
+      Headless.settle o.t;
+      check_screen o "found" [ ("\"Tunnel\"", true); ("Bars", false) ];
+      Headless.press o.t "Tunnel";
+      Headless.press o.t "Show in turn";
+      Alcotest.(check (list string))
+        "in turn" [ "Fog"; "Tunnel" ] (R.get o.in_turn);
+      Headless.press o.t "Show in turn";
+      Alcotest.(check (list string)) "or not" [ "Fog" ] (R.get o.in_turn);
+      Headless.double_press o.t "Tunnel";
+      Alcotest.(check (list string)) "shown" [ "Tunnel" ] !(o.shown))
+
+let back_and_forward =
+  running (fun o ->
+      let buttons = check_screen o in
+      buttons "at first"
+        [ ("\"Back\" disabled", true); ("\"Forward\" disabled", true) ];
+      Headless.select o.t "Shown in turn (1)";
+      Headless.select o.t "All visuals (3)";
+      Headless.press o.t "Back";
+      buttons "back"
+        [ ("Bars", false); ("\"Fog\"", true); ("\"Forward\" disabled", false) ];
+      Headless.press o.t "Back";
+      buttons "at the first"
+        [ ("Built-in skin (worn now)", true); ("\"Back\" disabled", true) ];
+      Headless.press o.t "Forward";
+      buttons "forward" [ ("\"Fog\"", true) ];
+      Headless.select o.t "My skins (1)";
+      buttons "elsewhere" [ ("\"Forward\" disabled", true) ])
+
+let () =
+  Alcotest.run "looks"
+    [
+      ( "window",
+        [
+          Alcotest.test_case "one's own skins" `Quick ones_own;
+          Alcotest.test_case "the museum's" `Quick the_museum;
+          Alcotest.test_case "no museum" `Quick no_museum;
+          Alcotest.test_case "styles in turn" `Quick styles_in_turn;
+          Alcotest.test_case "back and forward" `Quick back_and_forward;
+        ] );
+    ]

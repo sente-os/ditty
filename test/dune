@@ -1,0 +1,13 @@
+(tests
+ (names test_player test_visualiser)
+ (modules test_player test_visualiser)
+ (libraries player visualiser media_kit guitype alcotest mtime zipc))
+
+; The window skins and visuals are chosen in, on a screen that is text.
+
+(test
+ (name test_looks)
+ (modules test_looks)
+ (libraries looks player visualiser guitype alcotest eio eio_main mtime)
+ (preprocess
+  (pps ppx_guitype)))

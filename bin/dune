@@ -1,0 +1,15 @@
+(executables
+ (names ditty stills)
+ (libraries
+  guitype
+  looks
+  media_kit
+  player
+  visualiser
+  eio
+  eio_main
+  eio.unix
+  mtime
+  unix)
+ (preprocess
+  (pps ppx_guitype)))

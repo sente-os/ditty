@@ -1,0 +1,2280 @@
+(* Ditty, a player that wears Winamp 2's skins. *)
+
+open Guitype
+module R = Reactive
+module Face = Player.Face
+module Skin = Player.Skin
+module Cover = Player.Cover
+module Mini_face = Player.Mini_face
+module Playlist = Player.Playlist
+module List_face = Player.List_face
+module Equalizer_face = Player.Equalizer_face
+module Frame_face = Player.Frame_face
+module Preset = Player.Preset
+module Spectrum = Player.Spectrum
+module Sound = Media_kit.Sound
+module Skin_folder = Player.Skin_folder
+module Cue = Player.Cue
+module Station = Player.Station
+module Media_keys = Media_kit.Media_keys
+
+(* How often a moving title moves, by a pixel, and the time is read. *)
+let frame = Mtime.Span.(33 * ms)
+
+(* How many pixels high the visualiser draws for a full screen to stretch. *)
+let seen_height = 300.
+
+(* How many pixels a side it draws in the small player. *)
+let mini_seen = 160
+let black = Drawing.Rgb (Color.rgb ~red:0 ~green:0 ~blue:0)
+let greeting = "Ditty: drop a song here"
+
+(* Two presses this near are a double click. *)
+let double_click = Mtime.Span.(400 * ms)
+
+let song_types =
+  [ ".mp3"; ".m4a"; ".aac"; ".flac"; ".ogg"; ".oga"; ".opus"; ".wav" ]
+
+let is_a types path =
+  List.exists
+    (String.equal (String.lowercase_ascii (Filename.extension path)))
+    types
+
+let signature = "application/x-vnd.sente-ditty"
+
+(* The types the system gives those files. *)
+let mime_types =
+  [ "mpeg"; "mp4"; "aac"; "x-aac"; "x-flac"; "ogg"; "x-wav"; "x-mpegurl" ]
+
+let open_songs () =
+  List.iter
+    (fun kind ->
+      match Haiku.File_type.claim ("audio/" ^ kind) ~app:signature with
+      | Ok () -> ()
+      | Error e ->
+          prerr_endline
+            ("Ditty could not open songs: " ^ Haiku.error_to_string e))
+    mime_types
+
+let is_skin = is_a [ ".wsz" ]
+
+let ok_or_say what = function
+  | Ok () -> ()
+  | Error why ->
+      (Dialog.alert ~kind:Stop
+         ~text:(what ^ "\n\n" ^ why)
+         ~buttons:[ ("OK", ()) ]
+         ()
+        : unit)
+
+let deskbar_item = "/boot/system/data/Ditty/Deskbar item"
+let styles_file = "/boot/system/data/Ditty/Visuals.zip"
+let style_pictures = "/boot/system/data/Ditty/Visuals"
+
+(* Those worth showing unasked, and all. *)
+let styles () =
+  match
+    Result.bind
+      (match In_channel.with_open_bin styles_file In_channel.input_all with
+      | exception Sys_error why -> Error why
+      | data -> Ok data)
+      (fun data ->
+        Result.map_error Visualiser.Pack.error_to_string
+          (Visualiser.Pack.of_string data))
+  with
+  | Ok pack -> (Visualiser.Pack.best pack, Visualiser.Pack.all pack)
+  | Error why ->
+      prerr_endline ("Ditty's visuals: " ^ why);
+      ([], [])
+
+let say_of_deskbar = function
+  | Ok () -> ()
+  | Error e ->
+      prerr_endline ("Ditty and Deskbar's tray: " ^ Haiku.error_to_string e)
+
+let read path =
+  match In_channel.with_open_bin path In_channel.input_all with
+  | data -> Some data
+  | exception Sys_error _ -> None
+
+let is_sheet = is_a [ ".cue" ]
+
+(* The song's file a sheet names, or the one it became when it was encoded. *)
+let file_of ~sheet (track : Cue.track) =
+  let folder = Filename.dirname sheet in
+  let named = Filename.concat folder (Filename.basename track.file) in
+  List.find_opt Sys.file_exists
+    (named
+    :: List.map
+         (fun ending -> Filename.remove_extension named ^ ending)
+         song_types)
+
+let tracks sheet = Cue.read (Option.value (read sheet) ~default:"")
+
+(* Where the sound of a song in the list is: a file, or a part of one. *)
+type source = {
+  file : string;
+  part : Sound.part option;
+  track : Cue.track option;
+}
+
+let source_of path =
+  let whole = { file = path; part = None; track = None } in
+  match Cue.of_name path with
+  | None -> whole
+  | Some (sheet, number) -> (
+      let track =
+        List.find_opt (fun (t : Cue.track) -> t.number = number) (tracks sheet)
+      in
+      match
+        Option.bind track (fun t ->
+            Option.map (fun file -> (t, file)) (file_of ~sheet t))
+      with
+      | Some (({ from; until; _ } as t), file) ->
+          { file; part = Some { from; until }; track = Some t }
+      | None -> whole)
+
+(* What a sheet says of a song is what its file does not. *)
+let told track (song : Sound.song) =
+  match (track : Cue.track option) with
+  | None -> song
+  | Some { title; artist; album; _ } ->
+      let or_song told known =
+        match told with Some _ -> told | None -> known
+      in
+      {
+        song with
+        title = or_song title song.title;
+        artist = or_song artist song.artist;
+        album = or_song album song.album;
+      }
+
+let songs_of_sheet sheet =
+  List.filter_map
+    (fun (t : Cue.track) ->
+      Option.map
+        (fun file -> (file, Cue.name ~sheet t.number))
+        (file_of ~sheet t))
+    (tracks sheet)
+
+(* A folder's songs, in its folders too, by name: a sheet's in place of the
+   file they are in. *)
+let rec songs_in path =
+  match Sys.is_directory path with
+  | exception Sys_error _ -> []
+  | false -> if is_a song_types path then [ path ] else []
+  | true -> (
+      match Sys.readdir path with
+      | exception Sys_error _ -> []
+      | names ->
+          Array.sort String.compare names;
+          let paths = List.map (Filename.concat path) (Array.to_list names) in
+          let of_sheets =
+            List.concat_map songs_of_sheet (List.filter is_sheet paths)
+          in
+          let in_sheet path =
+            List.exists (fun (file, _) -> String.equal file path) of_sheets
+          in
+          let others = List.filter (fun path -> not (in_sheet path)) paths in
+          List.map snd of_sheets @ List.concat_map songs_in others)
+
+let is_preset = is_a [ ".eqf"; ".q1" ]
+let is_playlist = is_a [ ".m3u"; ".m3u8" ]
+
+let read_playlist path =
+  match In_channel.with_open_bin path In_channel.input_all with
+  | exception Sys_error _ -> []
+  | text -> Playlist.paths_of_m3u ~folder:(Filename.dirname path) text
+
+(* What was opened itself is taken for a song, whatever it is named. *)
+let songs_of path =
+  if Station.is_address path then [ path ]
+  else
+    match Sys.is_directory path with
+    | exception Sys_error _ -> []
+    | true -> songs_in path
+    | false ->
+        if is_playlist path then read_playlist path
+        else if is_sheet path then List.map snd (songs_of_sheet path)
+        else [ path ]
+
+let folders () : Player.Former_name.folders =
+  {
+    settings = Haiku.Folder.find Settings;
+    data = Haiku.Folder.find Data;
+    cache = Haiku.Folder.find Cache;
+  }
+
+let skins_folder () =
+  List.fold_left Filename.concat (Haiku.Folder.find Data) [ "Ditty"; "Skins" ]
+
+let read_skin path =
+  match In_channel.with_open_bin path In_channel.input_all with
+  | exception Sys_error why -> Error why
+  | data ->
+      Result.map_error Skin.error_to_string
+        (Skin.read ~base:Player.Built_in.skin data)
+
+(* A file of one preset is named as the preset. *)
+let presets_of path =
+  match Preset.of_eqf (Option.value (read path) ~default:"") with
+  | [ preset ] ->
+      [
+        {
+          preset with
+          name = Filename.remove_extension (Filename.basename path);
+        };
+      ]
+  | ([] | _ :: _ :: _) as presets -> presets
+
+let presets_folder () =
+  Filename.concat (Haiku.Folder.find Settings) "Ditty presets"
+
+let own_presets () =
+  let folder = presets_folder () in
+  match Sys.readdir folder with
+  | exception Sys_error _ -> []
+  | names ->
+      Array.sort String.compare names;
+      List.concat_map
+        (fun name -> presets_of (Filename.concat folder name))
+        (List.filter is_preset (Array.to_list names))
+
+let write_or_say path data =
+  match
+    Out_channel.with_open_bin path (fun file -> output_string file data)
+  with
+  | () -> ()
+  | exception Sys_error why -> ok_or_say (Filename.basename path) (Error why)
+
+(* What the player's display shows. *)
+type display = Bars | Wave | Nothing
+
+let display_of_string = function
+  | "wave" -> Wave
+  | "nothing" -> Nothing
+  | _ -> Bars
+
+let display_to_string = function
+  | Bars -> "bars"
+  | Wave -> "wave"
+  | Nothing -> "nothing"
+
+let next_display = function Bars -> Wave | Wave -> Nothing | Nothing -> Bars
+
+(* Where a song's file keeps its own equalizer levels. *)
+let levels_attribute = "Music:Equalizer"
+
+let milliseconds span =
+  Int64.to_int (Int64.div (Mtime.Span.to_uint64_ns span) 1_000_000L)
+
+type playing = {
+  known : Cover.song;
+  title : string;
+  song : Sound.song;
+  kbps : int option;
+  source : source;
+  live : bool; (* A station, which has no end. *)
+}
+
+(* What a song is named, and how long it is in seconds. *)
+let named path (song : Sound.song) =
+  let song = told (source_of path).track song in
+  let name = Filename.remove_extension (Filename.basename path) in
+  let title =
+    match (song.artist, song.title) with
+    | Some artist, Some title -> artist ^ " - " ^ title
+    | None, Some title -> title
+    | (Some _ | None), None -> name
+  in
+  (title, milliseconds song.duration / 1000)
+
+let playing_of path (song : Sound.song) =
+  let source = source_of path in
+  let song = told source.track song in
+  let title, seconds = named path song in
+  let ms = milliseconds song.duration in
+  let kbps =
+    if Option.is_some source.part then None
+    else
+      match Unix.stat path with
+      | exception Unix.Unix_error _ -> None
+      | stat -> if ms > 0 then Some (stat.st_size * 8 / ms) else None
+  in
+  {
+    known =
+      (let title =
+         Option.value song.title
+           ~default:(Filename.remove_extension (Filename.basename path))
+       in
+       Cover.song ~artist:song.artist ~title);
+    title = Printf.sprintf "%s (%d:%02d)" title (seconds / 60) (seconds mod 60);
+    song;
+    kbps;
+    source;
+    live = false;
+  }
+
+(* What a station plays, or the station while it does not say. *)
+let playing_station ~url ~name { Sound.kbps; song; name = _ } said =
+  let artist, title =
+    match said with Some said -> Station.parts said | None -> (None, name)
+  in
+  {
+    known = Cover.song ~artist ~title;
+    title =
+      (match said with Some said -> said ^ " *** " ^ name | None -> name);
+    song = { song with title = Some title; artist; album = Some name };
+    kbps;
+    source = { file = url; part = None; track = None };
+    live = true;
+  }
+
+(* Pictures of songs, kept so each is looked for once: an empty file is one
+   that nothing has. *)
+let covers () =
+  List.fold_left Filename.concat (Haiku.Folder.find Cache) [ "Ditty"; "Covers" ]
+
+let rec make_folder path =
+  if not (Sys.file_exists path) then (
+    make_folder (Filename.dirname path);
+    match Sys.mkdir path 0o755 with () -> () | exception Sys_error _ -> ())
+
+let write path data =
+  match
+    Out_channel.with_open_bin path (fun file -> output_string file data)
+  with
+  | () -> ()
+  | exception Sys_error _ -> ()
+
+let timeout = Mtime.Span.(30 * s)
+
+let fetch ~url path =
+  match Download.file ~timeout ~url path with
+  | Ok Fetched -> Ok ()
+  | Ok Not_found -> Error "The server has no such file."
+  | Error (`Download _ as e) -> Error (Download.error_to_string e)
+
+(* What is at a URL. *)
+let fetched url =
+  match Filename.temp_file "ditty" ".answer" with
+  | exception Sys_error why -> Error why
+  | file ->
+      Fun.protect
+        ~finally:(fun () ->
+          match Sys.remove file with () -> () | exception Sys_error _ -> ())
+        (fun () ->
+          Result.bind (fetch ~url file) (fun () ->
+              Option.to_result ~none:"It cannot be read." (read file)))
+
+(* Where a station's sound is: some addresses are of a list that says so. *)
+let sound_of_address url =
+  if not (Station.is_list url) then Ok url
+  else
+    Result.map_error
+      (fun why -> `Sound why)
+      (Result.bind (fetched url) (fun text ->
+           Option.to_result ~none:"There is no station at that address."
+             (Station.address_in text)))
+
+(* Fetched into [file]. An answer that could not be had is none yet, and is
+   asked for again when the song is next played. *)
+let fetch_cover (song : Cover.song) file =
+  let answer = file ^ ".json" in
+  let unsure = ref false in
+  let get url path =
+    match Download.file ~timeout ~url path with
+    | Ok Fetched -> true
+    | Ok Not_found -> false
+    | Error (`Download _) ->
+        unsure := true;
+        false
+  in
+  let ask url = if get url answer then read answer else None in
+  let from_musicbrainz () =
+    match ask (Cover.musicbrainz song) with
+    | None -> false
+    | Some json ->
+        List.exists (fun url -> get url file) (Cover.musicbrainz_covers json)
+  in
+  let from_apple () =
+    match Option.bind (ask (Cover.apple song)) (Cover.apple_cover song) with
+    | Some url -> get url file
+    | None -> false
+  in
+  let found = from_musicbrainz () || from_apple () in
+  (match Sys.remove answer with () -> () | exception Sys_error _ -> ());
+  if not (found || !unsure) then write file "";
+  found
+
+let cover_of path (song : Cover.song) =
+  let folder = covers () in
+  make_folder folder;
+  let file key = Filename.concat folder (Digest.to_hex (Digest.string key)) in
+  let is_picture file =
+    match Unix.stat file with
+    | { st_size; _ } -> st_size > 0
+    | exception Unix.Unix_error _ -> false
+  in
+  match Eio_unix.run_in_systhread (fun () -> Cover.embedded path) with
+  | Some data ->
+      let kept = file data in
+      if not (is_picture kept) then write kept data;
+      Some kept
+  | None -> (
+      match List.find_opt is_picture (Cover.beside path) with
+      | Some _ as found -> found
+      | None ->
+          let kept = file (song.artist ^ "\n" ^ song.title) in
+          if is_picture kept then Some kept
+          else if
+            (not (Sys.file_exists kept))
+            && (not (String.equal song.artist ""))
+            && fetch_cover song kept
+          then Some kept
+          else None)
+
+let player ~mono_clock =
+  let skin, set_skin = R.create_signal Player.Built_in.skin in
+  let skin_kept, keep_skin_file = Setting.text "Skin" ~default:"" in
+  let skin_file () = Player.Former_name.path (folders ()) (R.get skin_kept) in
+  let double, keep_double = Setting.flag "Double size" ~default:false in
+  let pressed, set_pressed = R.create_signal None in
+  let set_of keep value =
+    ok_or_say "The settings"
+      (Result.map_error Setting.error_to_string (keep value))
+  in
+  let kept_level name ~default ~least =
+    let kept, keep = Setting.text name ~default:"" in
+    let level =
+      match float_of_string_opt (R.get kept) with
+      | Some level when level >= least && level <= 1. -> level
+      | Some _ | None -> default
+    in
+    let level, set = R.create_signal ~equals:Float.equal level in
+    (level, set, fun () -> set_of keep (Printf.sprintf "%.3f" (R.get level)))
+  in
+  let volume, set_volume, keep_volume =
+    kept_level "Volume" ~default:0.8 ~least:0.
+  in
+  let balance, set_balance, keep_balance =
+    kept_level "Balance" ~default:0. ~least:(-1.)
+  in
+  let keep_loudness () =
+    keep_volume ();
+    keep_balance ()
+  in
+  let scroll, set_scroll = R.create_signal 0 in
+  let said, set_said = R.create_signal None in
+  let saying = ref 0 in
+  let shuffle, keep_shuffle = Setting.flag "Shuffle" ~default:false in
+  let repeat_kept, keep_repeat = Setting.flag "Repeat" ~default:false in
+  let one_kept, keep_one = Setting.flag "Repeat one song" ~default:false in
+  let repeat () : Playlist.repeat =
+    match (R.get repeat_kept, R.get one_kept) with
+    | _, true -> One
+    | true, false -> All
+    | false, false -> Once
+  in
+  let display_kept, keep_display = Setting.text "Display" ~default:"" in
+  let display () = display_of_string (R.get display_kept) in
+  let heard, set_heard = R.create_signal (Face.Bars Spectrum.silent) in
+  let time_left, keep_time_left = Setting.flag "Time left" ~default:false in
+  let stopping, set_stopping = R.create_signal ~equals:Bool.equal false in
+  let song_kept, keep_song = Setting.text "Song" ~default:"" in
+  let status, set_status = R.create_signal Face.Stopped in
+  let playing, set_playing = R.create_signal None in
+  let place, set_place = R.create_signal 0 in
+  (* Where the position's thumb is held, until it is let go. *)
+  let sought, set_sought = R.create_signal None in
+  let list_file =
+    Filename.concat (Haiku.Folder.find Settings) "Ditty playlist.m3u"
+  in
+  let list, set_list =
+    R.create_signal
+      (let list = Playlist.add (read_playlist list_file) Playlist.empty in
+       let list =
+         List.fold_left
+           (fun list (path, name) -> Playlist.called name ~path list)
+           list
+           (Playlist.stations_of_m3u
+              (Option.value (read list_file) ~default:""))
+       in
+       Option.fold
+         (int_of_string_opt (R.get song_kept))
+         ~none:list
+         ~some:(fun place -> Playlist.play place list))
+  in
+  let made_sound, made = Eio.Promise.create () in
+  let sound () = Eio.Promise.await made_sound in
+  let open_song path =
+    let { file; part; _ } = source_of path in
+    Sound.open_ (sound ()) ?part file
+  in
+
+  let know path song =
+    let title, seconds = named path song in
+    R.update set_list (Playlist.described ~path ~title ~seconds)
+  in
+  (* How many songs were begun: one again is begun too. *)
+  let begun, set_begun = R.create_signal 0 in
+  (* The song last played, ready to go on with. *)
+  let make_ready () =
+    Option.iter
+      (fun ({ path; _ } : Playlist.song) ->
+        if not (Station.is_address path) then
+          match open_song path with
+          | Ok song ->
+              R.update set_begun succ;
+              R.set set_playing (Some (playing_of path song))
+          (* It says why when it is played. *)
+          | Error (`Sound _) -> ())
+      (Option.bind (Playlist.current (R.get list)) (Playlist.song (R.get list)))
+  in
+  (* Lasts until another is said, or for a while. *)
+  let say text =
+    R.set set_said (Some text);
+    incr saying;
+    let this = !saying in
+    App.fork (fun () ->
+        Eio.Time.Mono.sleep_span mono_clock Mtime.Span.(2 * s);
+        if this = !saying then R.set set_said None)
+  in
+  (* A station is reached unless something else is started meanwhile. *)
+  let started = ref 0 and tuned = ref None and leave_off = ref (fun () -> ()) in
+  let tune ({ path = url; title = name; _ } : Playlist.song) =
+    let left, resolve = Eio.Promise.create () in
+    (leave_off := fun () -> ignore (Eio.Promise.try_resolve resolve () : bool));
+    let mine = !started in
+    Sound.leave (sound ());
+    R.set set_playing None;
+    R.set set_status Face.Stopped;
+    incr saying;
+    R.set set_said (Some ("Connecting to " ^ name));
+    let outcome =
+      Eio.Fiber.first
+        (fun () ->
+          Some (Result.bind (sound_of_address url) (Sound.tune (sound ()))))
+        (fun () ->
+          Eio.Promise.await left;
+          None)
+    in
+    if mine = !started then (
+      R.set set_said None;
+      match outcome with
+      | None -> ()
+      | Some (Ok (station : Sound.station)) ->
+          let name =
+            match station.name with
+            | Some own when String.equal name (Station.address_name url) -> own
+            | Some _ | None -> name
+          in
+          R.update set_list (Playlist.called name ~path:url);
+          tuned := Some (url, name, station);
+          R.update set_begun succ;
+          R.set set_playing (Some (playing_station ~url ~name station None));
+          R.set set_scroll 0;
+          R.set set_place 0;
+          Sound.play (sound ());
+          R.set set_status Face.Playing
+      | Some (Error e) -> ok_or_say name (Error (Sound.error_to_string e)))
+  in
+  let give_up () =
+    incr started;
+    !leave_off ();
+    R.set set_said None
+  in
+  let start index =
+    Option.iter
+      (fun ({ path; _ } as song : Playlist.song) ->
+        give_up ();
+        R.update set_list (Playlist.play index);
+        if Station.is_address path then tune song
+        else
+          match open_song path with
+          | Ok song ->
+              R.update set_begun succ;
+              R.set set_playing (Some (playing_of path song));
+              R.set set_scroll 0;
+              R.set set_place 0;
+              Sound.play (sound ());
+              R.set set_status Face.Playing;
+              know path song
+          | Error e ->
+              R.set set_playing None;
+              R.set set_status Face.Stopped;
+              ok_or_say (Filename.basename path)
+                (Error (Sound.error_to_string e)))
+      (Playlist.song (R.get list) index)
+  in
+  let step by =
+    let shuffle = if R.get shuffle then Some Random.int else None in
+    Playlist.step ~shuffle
+      ~repeat:(Playlist.repeats (repeat ()))
+      by (R.get list)
+  in
+  (* The titles of songs added, read one after another. *)
+  let learn paths =
+    List.iter
+      (fun path ->
+        if not (Station.is_address path) then
+          let { file; part; _ } = source_of path in
+          match Sound.read ?part file with
+          | Ok song -> know path song
+          (* It says why when it is played. *)
+          | Error (`Sound _) -> ())
+      paths
+  in
+  let on_air () =
+    Option.fold (R.get playing) ~none:false ~some:(fun { live; _ } -> live)
+  in
+  let seek_to span =
+    if not (on_air ()) then (
+      Sound.seek (sound ()) span;
+      R.set set_place (milliseconds span))
+  in
+  let leave () =
+    Sound.leave (sound ());
+    R.set set_playing None;
+    R.set set_status Face.Stopped
+  in
+  let stop () =
+    give_up ();
+    if on_air () then leave ()
+    else if Option.is_some (R.get playing) then (
+      Sound.pause (sound ());
+      seek_to Mtime.Span.zero;
+      R.set set_status Face.Stopped)
+  in
+  let kept =
+    R.create_memo ~equals:String.equal (fun () -> Playlist.to_m3u (R.get list))
+  in
+  let current =
+    R.create_memo ~equals:(Option.equal Int.equal) (fun () ->
+        Playlist.current (R.get list))
+  in
+  (* What plays next, chosen as a song begins, so it can be ready: its path
+     and its place. *)
+  let following =
+    R.create_memo
+      ~equals:
+        (Option.equal (fun (path, place) (path', place') ->
+             String.equal path path' && Int.equal place place'))
+      (fun () ->
+        ignore (R.get kept : string);
+        ignore (R.get current : int option);
+        ignore (R.get begun : int);
+        if R.get stopping then None
+        else
+          let shuffle = if R.get shuffle then Some Random.int else None in
+          let repeat = repeat () in
+          R.untrack (fun () ->
+              let list = R.get list in
+              Option.bind (Playlist.following ~shuffle ~repeat list)
+                (fun place ->
+                  Option.map
+                    (fun (song : Playlist.song) -> (song.path, place))
+                    (Playlist.song list place))))
+  in
+  (* What the sound was last told follows. *)
+  let followed = ref None in
+  App.fork (fun () ->
+      Eio.Switch.run @@ fun sw ->
+      let sound = Sound.create ~sw in
+      Eio.Promise.resolve made sound;
+      make_ready ();
+      let rec after () =
+        (match Sound.await sound with
+        | Followed { path = _; part = _; song } ->
+            Option.iter
+              (fun (path, place) ->
+                R.update set_list (Playlist.play place);
+                R.set set_playing (Some (playing_of path song));
+                R.set set_scroll 0;
+                R.set set_place 0;
+                R.update set_begun succ;
+                know path song)
+              !followed
+        | Said said ->
+            Option.iter
+              (fun (url, name, station) ->
+                if on_air () then (
+                  R.set set_playing
+                    (Some
+                       (playing_station ~url ~name station (Station.said said)));
+                  R.set set_scroll 0))
+              !tuned
+        | Ended when on_air () ->
+            (* It is reached again, unless it never was for long. *)
+            let index = R.get current in
+            if R.get place > 10_000 then Option.iter start index
+            else (
+              leave ();
+              say "The station is off the air")
+        | Ended -> (
+            let next = R.get following in
+            R.set set_stopping false;
+            match next with Some (_, place) -> start place | None -> stop ()));
+        after ()
+      in
+      after ());
+  R.create_effect (fun () ->
+      let next = R.get following in
+      ignore (R.get begun : int);
+      (* A station is reached once its turn comes, and is followed by none. *)
+      let next =
+        match next with
+        | Some (path, _) when Station.is_address path || R.untrack on_air ->
+            None
+        | Some _ | None -> next
+      in
+      App.fork (fun () ->
+          followed := next;
+          Sound.follow (sound ())
+            (Option.map
+               (fun (path, _) ->
+                 let { file; part; _ } = source_of path in
+                 (file, part))
+               next)));
+  App.fork (fun () ->
+      learn
+        (List.filter_map
+           (fun i ->
+             Option.map
+               (fun (song : Playlist.song) -> song.path)
+               (Playlist.song (R.get list) i))
+           (List.init (Playlist.length (R.get list)) Fun.id)));
+  R.create_effect (fun () ->
+      let text = R.get kept in
+      match
+        Out_channel.with_open_bin list_file (fun file ->
+            output_string file text)
+      with
+      | () -> ()
+      (* The list is then only not there at the next start. *)
+      | exception Sys_error _ -> ());
+  R.create_effect (fun () ->
+      let place = Option.fold (R.get current) ~none:"" ~some:string_of_int in
+      if not (String.equal place (R.untrack (fun () -> R.get song_kept))) then
+        match keep_song place with
+        | Ok () -> ()
+        (* The next start is then from the first. *)
+        | Error (`Setting _) -> ());
+  R.create_effect (fun () ->
+      let volume = R.get volume and balance = R.get balance in
+      let side lean = volume *. Float.min 1. (1. -. lean) in
+      Sound.set_levels (sound ()) ~left:(side balance) ~right:(side (-.balance)));
+
+  let title () =
+    match R.get playing with
+    | Some { title; _ } -> title
+    | None -> (
+        let list = R.get list in
+        match Option.bind (Playlist.current list) (Playlist.song list) with
+        | Some { path; title; _ } when Station.is_address path -> title
+        | Some _ | None -> greeting)
+  in
+  let mini_at, set_mini_at = R.create_signal None in
+  let mixed count =
+    let left, right = Sound.heard (sound ()) count in
+    Array.map2 (fun l r -> (l +. r) /. 2.) left right
+  in
+  let hear () =
+    match (display (), R.get status) with
+    | Nothing, _ | _, Paused -> ()
+    | Bars, status -> (
+        let shown = R.get heard in
+        let before =
+          match shown with Bars t -> t | Wave _ -> Spectrum.silent
+        in
+        let after =
+          match (status, R.get playing) with
+          | Playing, Some { song; _ } ->
+              Spectrum.(next (loudness ~rate:song.rate (mixed window))) before
+          | (Playing | Paused | Stopped), _ -> Spectrum.next [||] before
+        in
+        (* At rest it stays the same one, and nothing is drawn again. *)
+        match shown with
+        | Bars t when t == after -> ()
+        | Bars _ | Wave _ -> R.set set_heard (Face.Bars after))
+    | Wave, Playing -> R.set set_heard (Face.Wave (mixed 576))
+    | Wave, Stopped -> R.set set_heard (Face.Wave [||])
+  in
+  let rec run () =
+    Eio.Time.Mono.sleep_span mono_clock frame;
+    R.batch (fun () ->
+        if Face.runs (title ()) then R.update set_scroll succ;
+        (match R.get status with
+        | Playing -> R.set set_place (milliseconds (Sound.position (sound ())))
+        | Paused | Stopped -> ());
+        if Eio.Promise.is_resolved made_sound then hear ());
+    run ()
+  in
+  App.fork run;
+
+  let skins = skins_folder () in
+  make_folder skins;
+  (* A skin worn is kept among the others, wherever it came from. *)
+  let kept path =
+    if String.equal (Filename.dirname path) skins then path
+    else
+      match
+        Skin_folder.keep ~folder:skins
+          ~name:(Filename.remove_extension (Filename.basename path))
+          (Option.value (read path) ~default:"")
+      with
+      | Ok { path; _ } -> path
+      | Error (`Skin_folder _) -> path
+  in
+  let wear path =
+    match read_skin path with
+    | Ok worn ->
+        R.set set_skin worn;
+        Result.map_error Setting.error_to_string (keep_skin_file (kept path))
+    | Error _ as e -> e
+  in
+  let wear_or_say path = ok_or_say (Filename.basename path) (wear path) in
+  (match skin_file () with
+  | "" -> ()
+  (* One since moved or spoilt is not worn, which needs no saying. *)
+  | path -> ( match wear path with Ok () -> () | Error (_ : string) -> ()));
+  let wear_built_in () =
+    R.set set_skin Player.Built_in.skin;
+    ok_or_say "The skin"
+      (Result.map_error Setting.error_to_string (keep_skin_file ""))
+  in
+  let open_paths paths =
+    let skins, others = List.partition is_skin paths in
+    List.iter wear_or_say skins;
+    match List.concat_map songs_of others with
+    | [] -> ()
+    | opened ->
+        R.set set_list (Playlist.add opened Playlist.empty);
+        start 0;
+        learn opened
+  in
+  App.on_open open_paths;
+  let add_paths ?place paths =
+    let skins, others = List.partition is_skin paths in
+    List.iter wear_or_say skins;
+    let added = List.concat_map songs_of others in
+    R.update set_list
+      (match place with
+      | Some place -> Playlist.insert place added
+      | None -> Playlist.add added);
+    learn added
+  in
+  let ask_more () = add_paths (Dialog.open_files ~title:"Add songs" ()) in
+  let ask () = open_paths (Dialog.open_files ~title:"Open songs" ()) in
+  let ask_skin () =
+    List.iter wear_or_say
+      (Dialog.open_files ~title:"Load a skin" ~button:"Load" ())
+  in
+
+  let play () =
+    match (R.get playing, R.get status) with
+    | None, _ ->
+        if Playlist.length (R.get list) = 0 then ask ()
+        else start (Option.value (Playlist.current (R.get list)) ~default:0)
+    | Some _, Playing -> seek_to Mtime.Span.zero
+    | Some _, (Paused | Stopped) ->
+        Sound.play (sound ());
+        R.set set_status Face.Playing
+  in
+  let pause () =
+    match R.get status with
+    | Playing when on_air () -> leave ()
+    | Playing ->
+        Sound.pause (sound ());
+        R.set set_status Face.Paused
+    | Paused -> play ()
+    | Stopped -> ()
+  in
+  let list_shown, keep_list_shown = Setting.flag "Playlist" ~default:false in
+  let equalizer_shown, keep_equalizer_shown =
+    Setting.flag "Equalizer" ~default:false
+  in
+  let turn shown keep = set_of keep (not (R.get shown)) in
+  let shaded, keep_shaded = Setting.flag "Rolled up" ~default:false in
+  let equalizer_shaded, keep_equalizer_shaded =
+    Setting.flag "Equalizer rolled up" ~default:false
+  in
+  let list_shaded, keep_list_shaded =
+    Setting.flag "Playlist rolled up" ~default:false
+  in
+  let shade () = turn shaded keep_shaded in
+  let shade_equalizer () = turn equalizer_shaded keep_equalizer_shaded in
+  let shade_list () = turn list_shaded keep_list_shaded in
+  let turn_list () = turn list_shown keep_list_shown in
+  let visualiser_shown, keep_visualiser_shown =
+    Setting.flag "Visualiser" ~default:false
+  in
+  let turn_visualiser () = turn visualiser_shown keep_visualiser_shown in
+  let styles = lazy (styles ()) in
+  let in_turn_file =
+    Filename.concat (Haiku.Folder.find Settings) "Ditty visuals"
+  in
+  let in_turn =
+    lazy
+      (R.create_signal
+         (match read in_turn_file with
+         | Some names ->
+             String.split_on_char '\n' names
+             |> List.filter (fun name -> not (String.equal name ""))
+         | None ->
+             List.map
+               (fun (style : Visualiser.Style.t) -> style.name)
+               (fst (Lazy.force styles))))
+  in
+  let turns, keep_turns = Setting.flag "Visuals change" ~default:true in
+  let style_asked, ask_style = R.create_signal None in
+  let show_style style =
+    R.set ask_style (Some style);
+    if not (R.get visualiser_shown) then turn_visualiser ()
+  in
+  let looks, set_looks = R.create_signal None in
+  let open_looks page () =
+    (* Closed first, so it opens in front. *)
+    if Option.is_some (R.get looks) then (
+      R.set set_looks None;
+      Eio.Fiber.yield ());
+    R.set set_looks (Some page)
+  in
+  let turn_double () = turn double keep_double in
+  let turn_equalizer () = turn equalizer_shown keep_equalizer_shown in
+  (* Quitting asks each window to close: those open are, at the next start. *)
+  let quitting = ref false in
+  let quit () =
+    quitting := true;
+    say_of_deskbar (Haiku.Deskbar.remove "Ditty");
+    App.quit ()
+  in
+  (* No skin has a picture of the third, so the title says each for a while. *)
+  let set_repeat (repeat : Playlist.repeat) =
+    (match repeat with
+    | Once ->
+        set_of keep_one false;
+        set_of keep_repeat false
+    | All ->
+        set_of keep_one false;
+        set_of keep_repeat true
+    | One -> set_of keep_one true);
+    let text =
+      match repeat with
+      | Once -> "Repeat: off"
+      | All -> "Repeat: all songs"
+      | One -> "Repeat: this song"
+    in
+    say text
+  in
+  (* Of songs in an order by chance, the one before is the one heard. *)
+  let previous () =
+    match (R.get shuffle, Playlist.go_back (R.get list)) with
+    | false, _ -> Option.iter start (step (-1))
+    | true, Some list ->
+        R.set set_list list;
+        Option.iter start (Playlist.current list)
+    | true, None ->
+        if Option.is_some (R.get playing) then seek_to Mtime.Span.zero
+  in
+  let act : Face.control -> unit = function
+    | Previous -> previous ()
+    | Play -> play ()
+    | Pause -> pause ()
+    | Stop -> stop ()
+    | Next -> Option.iter start (step 1)
+    | Open -> ask ()
+    | Shuffle -> turn shuffle keep_shuffle
+    | Repeat -> set_repeat (Playlist.next_repeat (repeat ()))
+    | Visualiser -> turn_visualiser ()
+    | Time -> turn time_left keep_time_left
+    | Double_size -> turn_double ()
+    | Visual ->
+        set_of keep_display (display_to_string (next_display (display ())))
+    | Shade -> shade ()
+    | Close -> quit ()
+    | Equalizer -> turn_equalizer ()
+    | Playlist -> turn_list ()
+    | Menu | Minimize | Volume | Balance | Position -> ()
+  in
+  let height_kept, keep_height = Setting.text "Playlist height" ~default:"" in
+  let height, set_height =
+    R.create_signal
+      (match int_of_string_opt (R.get height_kept) with
+      | Some height when height > 0 && height < 2000 -> height
+      | Some _ | None -> List_face.height_of ~rows:9)
+  in
+  let width_kept, keep_list_width = Setting.text "Playlist width" ~default:"" in
+  let list_width, set_list_width =
+    R.create_signal ~equals:Int.equal
+      (match int_of_string_opt (R.get width_kept) with
+      | Some width when width > 0 && width < 2000 -> List_face.width_of width
+      | Some _ | None -> List_face.least_width)
+  in
+  let first, set_first = R.create_signal 0 in
+  let first_shown () =
+    let last =
+      Playlist.length (R.get list) - List_face.rows ~height:(R.get height)
+    in
+    Int.max 0 (Int.min last (R.get first))
+  in
+  (* A song moved to or chosen by a key is seen. *)
+  let show_selected () =
+    Option.iter
+      (fun place ->
+        let rows = List_face.rows ~height:(R.get height) in
+        let first = first_shown () in
+        if place < first then R.set set_first place
+        else if place >= first + rows then R.set set_first (place - rows + 1))
+      (Playlist.selected (R.get list))
+  in
+  let change_selected f =
+    R.update set_list f;
+    show_selected ()
+  in
+  let remove () = R.update set_list Playlist.remove_selected in
+  (* How far Left and Right go in a song. *)
+  let stride = Mtime.Span.(5 * s) in
+  let seek_by way =
+    Option.iter
+      (fun { song; _ } ->
+        let at = milliseconds (Sound.position (sound ())) in
+        let to_ = at + (way * milliseconds stride) in
+        let to_ = Int.max 0 (Int.min (milliseconds song.duration) to_) in
+        seek_to
+          (Mtime.Span.of_uint64_ns (Int64.mul (Int64.of_int to_) 1_000_000L)))
+      (R.get playing)
+  in
+  let finding, set_finding = R.create_signal ~equals:Bool.equal false in
+  let find () = R.set set_finding true in
+  let seeking, set_seeking = R.create_signal ~equals:Bool.equal false in
+  let find_station () = R.set set_seeking true in
+  let on_key = function
+    | 'z' -> act Previous
+    | 'x' -> act Play
+    | 'c' -> act Pause
+    | 'v' -> act Stop
+    | 'b' -> act Next
+    | 's' -> act Shuffle
+    | 'r' -> act Repeat
+    | 'l' -> act Open
+    | '\127' -> remove ()
+    | '\n' -> Option.iter start (Playlist.selected (R.get list))
+    | 'j' -> find ()
+    | 'i' -> find_station ()
+    | '\028' -> seek_by (-1)
+    | '\029' -> seek_by 1
+    | '\030' -> change_selected (Playlist.move_selection (-1))
+    | '\031' -> change_selected (Playlist.move_selection 1)
+    | _ -> ()
+  in
+  let slide (control : Face.control) x =
+    Option.iter
+      (fun value ->
+        match control with
+        | Volume -> R.set set_volume value
+        | Balance -> R.set set_balance value
+        | Position ->
+            if Option.is_some (R.get playing) && not (on_air ()) then
+              R.set set_sought (Some value)
+        | Menu | Minimize | Shade | Close | Previous | Play | Pause | Stop
+        | Next | Open | Shuffle | Repeat | Equalizer | Playlist | Visualiser
+        | Double_size | Time | Visual ->
+            ())
+      (Face.value_at ~shaded:(R.get shaded) control ~x)
+  in
+  let let_go () =
+    (match (R.get sought, R.get playing) with
+    | Some value, Some { song; _ } ->
+        seek_to
+          (Mtime.Span.of_uint64_ns
+             (Int64.of_float (value *. Mtime.Span.to_float_ns song.duration)))
+    | (Some _ | None), _ -> ());
+    R.set set_sought None;
+    keep_loudness ()
+  in
+  let on_pointer (what : Pixel_canvas.pointer) ~x ~y =
+    match (what, R.get pressed) with
+    | Pressed (_ : Pixel_canvas.held), _ ->
+        let control = Face.control_at ~shaded:(R.get shaded) ~x ~y in
+        R.set set_pressed control;
+        Option.iter (fun control -> slide control x) control
+    | Moved, Some control -> slide control x
+    | Released, Some control ->
+        R.set set_pressed None;
+        let_go ();
+        if
+          Option.equal Face.equal (Some control)
+            (Face.control_at ~shaded:(R.get shaded) ~x ~y)
+        then act control
+    | Scrolled, _ ->
+        R.update set_volume (fun v ->
+            Float.max 0. (Float.min 1. (v -. (0.05 *. Float.of_int y))));
+        keep_volume ()
+    | Double_clicked, _ -> shade ()
+    | (Moved | Released), None -> ()
+  in
+
+  (* As fine as they show, so a drawing is made again only when it would
+     differ. *)
+  let elapsed =
+    R.create_memo ~equals:(Option.equal Int.equal) (fun () ->
+        Option.map (fun (_ : playing) -> R.get place / 1000) (R.get playing))
+  in
+  let along =
+    R.create_memo ~equals:(Option.equal Float.equal) (fun () ->
+        Option.bind (R.get playing) @@ fun { song; live; _ } ->
+        if live then None
+        else
+          Some
+            (match R.get sought with
+            | Some value -> value
+            | None ->
+                let whole = Int.max 1 (milliseconds song.duration) in
+                Float.of_int (R.get place * 219 / whole) /. 219.))
+  in
+  (* Below 0 what is left, as it is shown. *)
+  let time () =
+    match (R.get elapsed, R.get playing) with
+    | Some elapsed, Some { song; live = false; _ } when R.get time_left ->
+        Some (Int.min 0 (elapsed - (milliseconds song.duration / 1000)))
+    | elapsed, _ -> elapsed
+  in
+  let drawing () =
+    let playing = R.get playing in
+    let of_song f = Option.map (fun { song; _ } -> f song) playing in
+    Face.draw (R.get skin)
+      {
+        shaded = R.get shaded;
+        status = R.get status;
+        title = Option.value (R.get said) ~default:(title ());
+        scroll = (if Option.is_some (R.get said) then 0 else R.get scroll);
+        time = time ();
+        position = R.get along;
+        volume = R.get volume;
+        balance = R.get balance;
+        kbps = Option.bind playing (fun p -> p.kbps);
+        khz = of_song (fun song -> song.rate / 1000);
+        stereo = of_song (fun song -> song.channels > 1);
+        shuffle = R.get shuffle;
+        repeat = Playlist.repeats (repeat ());
+        equalizer = R.get equalizer_shown;
+        playlist = R.get list_shown;
+        heard =
+          (match display () with
+          | Bars | Wave -> Some (R.get heard)
+          | Nothing -> None);
+        pressed = R.get pressed;
+      }
+  in
+  let cover, set_cover =
+    R.create_signal ~equals:(Option.equal String.equal) None
+  in
+  (* A station says the song it plays over and over. *)
+  let covered =
+    R.create_memo
+      ~equals:
+        (Option.equal
+           (fun (file, (song : Cover.song)) (file', (song' : Cover.song)) ->
+             String.equal file file'
+             && String.equal song.artist song'.artist
+             && String.equal song.title song'.title))
+      (fun () ->
+        Option.map
+          (fun { source; known; _ } -> (source.file, known))
+          (R.get playing))
+  in
+  (* The last one's stays until this one's is found. *)
+  R.create_effect (fun () ->
+      match R.get covered with
+      | None -> R.set set_cover None
+      | Some (file, known) ->
+          App.fork (fun () -> R.set set_cover (cover_of file known)));
+  let play_or_pause () =
+    match R.get status with Playing -> pause () | Paused | Stopped -> play ()
+  in
+  let media_keys, set_media_keys = R.create_signal None in
+  App.fork (fun () ->
+      Eio.Switch.run @@ fun sw ->
+      let keys = Media_keys.create ~sw in
+      R.set set_media_keys (Some keys);
+      let rec heed () =
+        (match Media_keys.await keys with
+        | Toggle -> play_or_pause ()
+        | Play -> (
+            match R.get status with
+            | Playing -> ()
+            | Paused | Stopped -> play ())
+        | Pause -> (
+            match R.get status with
+            | Playing -> pause ()
+            | Paused | Stopped -> ())
+        | Stop -> stop ()
+        | Next -> act Next
+        | Previous -> act Previous);
+        heed ()
+      in
+      heed ());
+  R.create_effect (fun () ->
+      let playing =
+        match R.get status with Playing -> true | Paused | Stopped -> false
+      in
+      Option.iter
+        (fun keys -> Media_keys.set_playing keys playing)
+        (R.get media_keys));
+  let mini_pressed, set_mini_pressed =
+    R.create_signal ~equals:(Option.equal Mini_face.same_button) None
+  in
+  let on_mini (button : Mini_face.button) =
+    R.set set_mini_pressed (Some button);
+    match button with
+    | Previous -> act Previous
+    | Play -> play_or_pause ()
+    | Stop -> act Stop
+    | Next -> act Next
+  in
+  let seek_along part =
+    Option.iter
+      (fun { song; _ } ->
+        seek_to
+          (Mtime.Span.of_uint64_ns
+             (Int64.of_float (part *. Mtime.Span.to_float_ns song.duration))))
+      (R.get playing)
+  in
+  let on_mini_key : Canvas.key -> unit = function
+    | Typed ' ' -> play_or_pause ()
+    | Left -> act Previous
+    | Right -> act Next
+    | Typed c -> on_key (Char.lowercase_ascii c)
+    | Up | Down | Page_up | Page_down | Home | End | Enter | Backspace | Delete
+    | Command _ ->
+        ()
+  in
+  (* A click on the icon closes it by taking the keyboard from it, and would
+     open it again. *)
+  let dismissed = ref None in
+  let dismiss_mini () =
+    dismissed := Some (Eio.Time.Mono.now mono_clock);
+    R.set set_mini_at None
+  in
+  App.on_tray (fun frame ->
+      let now = Eio.Time.Mono.now mono_clock in
+      let just_dismissed =
+        match !dismissed with
+        | Some at ->
+            Mtime.Span.is_shorter (Mtime.span at now) ~than:double_click
+        | None -> false
+      in
+      if Option.is_some (R.get mini_at) then R.set set_mini_at None
+      else if not just_dismissed then R.set set_mini_at (Some frame));
+  let info_shown, set_info_shown = R.create_signal ~equals:Bool.equal false in
+  let turn_info () =
+    if Option.is_some (R.get playing) then R.update set_info_shown not
+  in
+  let music_menu page =
+    <Menu title="Ditty">
+      <Menu.Item on_click=ask>"Open…"</Menu.Item>
+      <Menu.Item on_click=find>"Find a song…"</Menu.Item>
+      <Menu.Item on_click=find_station>"Internet radio…"</Menu.Item>
+      <Menu.Item on_click=turn_info enabled=(Option.is_some (R.get playing))>
+        "Song information"
+      </Menu.Item>
+      <Menu.Item on_click=(fun () -> R.update set_stopping not)>
+        (if R.get stopping then "Play on after this song"
+         else "Stop after this song")
+      </Menu.Item>
+      <Menu.Item
+        on_click=(fun () ->
+                   set_repeat
+                     (match repeat () with One -> Once | Once | All -> One))>
+        (match repeat () with
+        | One -> "Stop repeating"
+        | Once | All -> "Repeat this song")
+      </Menu.Item>
+      <Menu.Separator />
+      <Menu.Item on_click=(open_looks page)>"Skins and visuals"</Menu.Item>
+      <Menu.Item on_click=turn_double>"Double size"</Menu.Item>
+      <Menu.Separator />
+      <Menu.Item on_click=turn_visualiser>"Visualiser"</Menu.Item>
+    </Menu>
+  in
+  let menu_place = Face.place Menu and minimize_place = Face.place Minimize in
+  let menus ?(page = Looks.Skins) () = [ music_menu page ] in
+  let scale () = if R.get double then 2 else 1 in
+
+  let equalizer_kept, keep_equalizer =
+    Setting.text "Equalizer levels" ~default:""
+  in
+  let equalizer, set_equalizer =
+    R.create_signal
+      (Option.value
+         (Equalizer_face.of_string (R.get equalizer_kept))
+         ~default:Equalizer_face.flat)
+  in
+  R.create_effect (fun () ->
+      let { on; gain; bands } : Equalizer_face.settings = R.get equalizer in
+      Sound.equalize (sound ()) ~on ~gain bands);
+  let auto, keep_auto = Setting.flag "Equalizer of each song" ~default:false in
+  let song_path =
+    R.create_memo ~equals:(Option.equal String.equal) (fun () ->
+        Option.map
+          (fun ({ source; _ } : playing) -> source.file)
+          (R.get playing))
+  in
+  let keep_levels () =
+    let levels = Equalizer_face.to_string (R.get equalizer) in
+    match (R.get auto, R.get song_path) with
+    | true, Some path -> (
+        match
+          Haiku.Attribute.write ~name:levels_attribute path (String levels)
+        with
+        | Ok () -> ()
+        | Error (`Storage _) -> set_of keep_equalizer levels)
+    | true, None | false, _ -> set_of keep_equalizer levels
+  in
+  (* With AUTO a song has the levels it was last given, or the usual ones. *)
+  R.create_effect (fun () ->
+      let own =
+        match if R.get auto then R.get song_path else None with
+        | Some path -> (
+            match Haiku.Attribute.read ~name:levels_attribute path with
+            | Some (String levels) -> Equalizer_face.of_string levels
+            | Some _ | None -> None)
+        | None -> None
+      in
+      R.untrack (fun () ->
+          let usual = Equalizer_face.of_string (R.get equalizer_kept) in
+          Option.iter
+            (fun (levels : Equalizer_face.settings) ->
+              R.update set_equalizer (fun e -> { levels with on = e.on }))
+            (match own with Some _ -> own | None -> usual)));
+  let wear_preset ({ gain; bands; _ } : Preset.t) =
+    R.set set_equalizer { on = true; gain; bands };
+    keep_levels ()
+  in
+  let load_presets paths =
+    List.iter
+      (fun path ->
+        match presets_of path with
+        | preset :: _ -> wear_preset preset
+        | [] ->
+            ok_or_say (Filename.basename path)
+              (Error "The file holds no equalizer presets."))
+      paths
+  in
+  let save_preset () =
+    let folder = presets_folder () in
+    make_folder folder;
+    Option.iter
+      (fun path ->
+        let name = Filename.remove_extension (Filename.basename path) in
+        let { gain; bands; _ } : Equalizer_face.settings = R.get equalizer in
+        let path = if is_preset path then path else path ^ ".eqf" in
+        write_or_say path (Preset.to_eqf { name; gain; bands }))
+      (Dialog.save_file ~title:"Save the preset" ~folder ~name:"My preset.eqf"
+         ())
+  in
+  let ask_preset () =
+    let named (preset : Preset.t) =
+      (preset.name, fun () -> wear_preset preset)
+    in
+    Option.iter
+      (fun choose -> choose ())
+      (Dialog.menu
+         [
+           [
+             ( "Load…",
+               fun () ->
+                 load_presets
+                   (Dialog.open_files ~title:"Load a preset" ~button:"Load" ())
+             );
+             ("Save…", save_preset);
+           ];
+           List.map named (own_presets ());
+           List.map named Preset.built_in;
+         ])
+  in
+  (* Songs go where they were dropped, past the last at the end. *)
+  let drop_on_list paths ~x:_ ~y =
+    let place = first_shown () + List_face.row_at ~height:(R.get height) ~y in
+    add_paths ~place paths
+  in
+  let drop_on_equalizer paths =
+    let presets, others = List.partition is_preset paths in
+    load_presets presets;
+    if not (List.is_empty others) then open_paths others
+  in
+  let slid = ref None in
+  let slide_strip (control : Equalizer_face.control) x =
+    Option.iter
+      (fun value ->
+        match control with
+        | Volume -> R.set set_volume value
+        | Balance -> R.set set_balance value
+        | Close | Shade | On | Auto | Presets | Gain | Band _ -> ())
+      (Equalizer_face.value_at control ~x)
+  in
+  let on_equalizer (what : Pixel_canvas.pointer) ~x ~y =
+    match (what, (!slid : Equalizer_face.control option)) with
+    | Pressed (_ : Pixel_canvas.held), _ -> (
+        match
+          Equalizer_face.control_at ~shaded:(R.get equalizer_shaded) ~x ~y
+        with
+        | Some Close -> turn_equalizer ()
+        | Some Shade -> shade_equalizer ()
+        | Some On ->
+            R.update set_equalizer (fun e -> { e with on = not e.on });
+            keep_levels ()
+        | Some Auto -> turn auto keep_auto
+        | Some Presets -> ask_preset ()
+        | Some ((Gain | Band _) as control) ->
+            slid := Some control;
+            R.update set_equalizer (Equalizer_face.slide control ~y)
+        | Some ((Volume | Balance) as control) ->
+            slid := Some control;
+            slide_strip control x
+        | None -> ())
+    | Double_clicked, _ -> shade_equalizer ()
+    | Moved, Some ((Volume | Balance) as control) -> slide_strip control x
+    | Moved, Some control ->
+        R.update set_equalizer (Equalizer_face.slide control ~y)
+    | Released, Some _ ->
+        slid := None;
+        keep_loudness ();
+        keep_levels ()
+    | Scrolled, _ | (Moved | Released), None -> ()
+  in
+
+  let pulled = ref None and clicked = ref None in
+  let scroll_to y =
+    R.set set_first
+      (List_face.first_at ~height:(R.get height)
+         ~length:(Playlist.length (R.get list))
+         ~y)
+  in
+  let click place =
+    let now = Eio.Time.Mono.now mono_clock in
+    let twice =
+      match !clicked with
+      | Some (before, at) ->
+          Int.equal before place
+          && Mtime.Span.is_shorter (Mtime.span at now) ~than:double_click
+      | None -> false
+    in
+    clicked := if twice then None else Some (place, now);
+    if not (Playlist.is_selected (R.get list) place) then
+      R.update set_list (Playlist.select place);
+    if twice then start place
+  in
+  (* The place of the song held by the pointer, and where the pointer is. *)
+  let in_hand = ref None and dragged = ref false in
+  let held_at, set_held_at =
+    R.create_signal ~equals:(Option.equal Int.equal) None
+  in
+  let press_row (held : Pixel_canvas.held) place =
+    (match held with
+    | Alone -> click place
+    | Shift -> R.update set_list (Playlist.extend place)
+    | Command -> R.update set_list (Playlist.toggle place));
+    (dragged := match held with Alone -> false | Shift | Command -> true);
+    in_hand :=
+      if Playlist.is_selected (R.get list) place then Some place else None
+  in
+  let drag_to y =
+    Option.iter
+      (fun held ->
+        let before = R.get list in
+        let under =
+          first_shown () + List_face.row_at ~height:(R.get height) ~y
+        in
+        let by = Int.min under (Playlist.length before - 1) - held in
+        if by <> 0 then (
+          dragged := true;
+          clicked := None;
+          let after = Playlist.move_selected by before in
+          let first list = Option.value (Playlist.selected list) ~default:0 in
+          in_hand := Some (held + first after - first before);
+          R.set set_list after))
+      !in_hand
+  in
+  (* Held past the list's end, it goes on. *)
+  let past =
+    R.create_memo ~equals:Int.equal (fun () ->
+        Option.fold (R.get held_at) ~none:0 ~some:(fun y ->
+            List_face.past ~height:(R.get height) ~y))
+  in
+  R.create_effect (fun () ->
+      match R.get past with
+      | 0 -> ()
+      | by ->
+          let rec go () =
+            Eio.Time.Mono.sleep_span mono_clock Mtime.Span.(80 * ms);
+            R.set set_first (Int.max 0 (first_shown () + by));
+            Option.iter drag_to (R.get held_at);
+            go ()
+          in
+          App.fork go);
+  (* One of several, pressed and let go where it was, is then alone. *)
+  let let_row_go () =
+    (match !in_hand with
+    | Some place when not !dragged -> R.update set_list (Playlist.select place)
+    | Some _ | None -> ());
+    in_hand := None;
+    R.set set_held_at None
+  in
+  let ask menu = Option.iter (fun choose -> choose ()) (Dialog.menu menu) in
+  let change name f = (name, fun () -> R.update set_list f) in
+  let ask_removal () =
+    ask
+      [
+        [
+          change "Remove selected" Playlist.remove_selected;
+          change "Keep only selected" Playlist.crop;
+          change "Remove all" (fun _list -> Playlist.empty);
+          change "Remove missing files"
+            (Playlist.filter (fun ({ path; _ } : Playlist.song) ->
+                 Station.is_address path
+                 || Sys.file_exists (source_of path).file));
+        ];
+      ]
+  in
+  let ask_selection () =
+    ask
+      [
+        [
+          change "Select all" Playlist.select_all;
+          change "Select none" Playlist.select_none;
+          change "Invert selection" Playlist.invert_selection;
+        ];
+      ]
+  in
+  let ask_order () =
+    let sort f = Playlist.sort (fun song -> String.lowercase_ascii (f song)) in
+    ask
+      [
+        [
+          change "Sort by title" (sort (fun song -> song.title));
+          change "Sort by file name"
+            (sort (fun song -> Filename.basename song.path));
+          change "Sort by path" (sort (fun song -> song.path));
+        ];
+        [
+          change "Reverse" Playlist.reverse;
+          change "Shuffle" (Playlist.shuffle Random.int);
+        ];
+      ]
+  in
+  let save_list () =
+    Option.iter
+      (fun path ->
+        let path = if is_playlist path then path else path ^ ".m3u" in
+        write_or_say path (Playlist.to_m3u (R.get list)))
+      (Dialog.save_file ~title:"Save the playlist" ~name:"Playlist.m3u" ())
+  in
+  let ask_list () =
+    ask
+      [
+        [
+          change "New list" (fun _list -> Playlist.empty);
+          ( "Load list…",
+            fun () ->
+              match
+                Dialog.open_files ~title:"Load a playlist" ~button:"Load" ()
+              with
+              | [] -> ()
+              | paths -> open_paths paths );
+          ("Save list…", save_list);
+        ];
+      ]
+  in
+  let on_list (what : Pixel_canvas.pointer) ~x ~y =
+    match (what, (!pulled : List_face.control option)) with
+    | Pressed held, _ -> (
+        let control =
+          if R.get list_shaded then
+            List_face.strip_control_at ~width:(R.get list_width) ~x ~y
+          else
+            List_face.control_at ~width:(R.get list_width)
+              ~height:(R.get height) ~x ~y
+        in
+        pulled := control;
+        match control with
+        | Some Close -> turn_list ()
+        | Some Shade -> shade_list ()
+        | Some Add -> ask_more ()
+        | Some Remove -> ask_removal ()
+        | Some Select -> ask_selection ()
+        | Some Arrange -> ask_order ()
+        | Some List_file -> ask_list ()
+        | Some (Transport control) -> act control
+        | Some Scroll -> scroll_to y
+        | Some (Row i) -> press_row held (first_shown () + i)
+        | Some Size | None -> ())
+    | Moved, Some Scroll -> scroll_to y
+    | Moved, Some (Row _) ->
+        if Option.is_some !in_hand then R.set set_held_at (Some y);
+        drag_to y
+    | Moved, Some Size ->
+        R.set set_list_width (List_face.width_of (Int.min 1000 x));
+        R.set set_height
+          (List_face.height_of ~rows:(Int.max 4 (Int.min 40 ((y - 58) / 13))))
+    | Double_clicked, _ -> shade_list ()
+    | ( Moved,
+        ( Some
+            ( Close | Shade | Add | Remove | Select | Arrange | List_file
+            | Transport _ )
+        | None ) ) ->
+        ()
+    | Released, control -> (
+        pulled := None;
+        match control with
+        | Some (Row _) -> let_row_go ()
+        | Some Size ->
+            ok_or_say "The playlist"
+              (Result.map_error Setting.error_to_string
+                 (keep_height (string_of_int (R.get height))));
+            set_of keep_list_width (string_of_int (R.get list_width))
+        | Some
+            ( Close | Shade | Add | Remove | Select | Arrange | List_file
+            | Transport _ | Scroll )
+        | None ->
+            ())
+    | Scrolled, _ -> R.set set_first (Int.max 0 (first_shown () + (3 * y)))
+  in
+  App.on_quit quit;
+  let info_shortcuts =
+    [
+      (Window.Escape, fun () -> R.set set_info_shown false);
+      (Command (Char 'i'), turn_info);
+    ]
+  in
+  let closed turn () = if not !quitting then turn () in
+  let shortcuts =
+    [
+      ( Window.Command Up_arrow,
+        fun () -> change_selected (Playlist.move_selected (-1)) );
+      (Command Down_arrow, fun () -> change_selected (Playlist.move_selected 1));
+      (Command (Char 'a'), fun () -> R.update set_list Playlist.select_all);
+      (Command (Char 'i'), turn_info);
+    ]
+  in
+  let main_menus = menus () in
+  open_songs ();
+  say_of_deskbar (Haiku.Deskbar.add ~name:"Ditty" deskbar_item);
+  <Skin_window
+    title="Ditty"
+    menus=main_menus
+    shortcuts
+    on_drop=open_paths
+    on_key
+    on_close=quit>
+    <Pixel_canvas
+      width=Face.width
+      height=(Face.height ~shaded:(R.get shaded))
+      drag=(Face.title_bar ~shaded:(R.get shaded))
+      menu=menu_place
+      minimize=minimize_place
+      scale=(scale ())
+      drawing=(drawing ())
+      on_pointer
+    />
+  </Skin_window>;
+  let styles_in_turn () =
+    let best, all = Lazy.force styles in
+    let in_turn, _ = Lazy.force in_turn in
+    let show = Visualiser.Show.create ~choose:Random.int [] in
+    (* With none in turn, those it comes with. *)
+    R.create_effect (fun () ->
+        let names = R.get in_turn in
+        let chosen =
+          List.filter
+            (fun (style : Visualiser.Style.t) ->
+              List.exists (String.equal style.name) names)
+            all
+        in
+        Visualiser.Show.among show
+          (match chosen with [] -> best | _ :: _ -> chosen));
+    R.create_effect (fun () ->
+        match R.get style_asked with
+        | Some style -> Visualiser.Show.show show style
+        | None -> Visualiser.Show.turn show);
+    show
+  in
+  let silence = Array.make Spectrum.window 0. in
+  let heard () : Visualiser.Show.heard =
+    match (R.get status, R.get playing) with
+    | Playing, Some { song; _ } ->
+        let left, right = Sound.heard (sound ()) Spectrum.window in
+        { rate = song.rate; left; right }
+    | (Playing | Paused | Stopped), _ ->
+        { rate = 44100; left = silence; right = silence }
+  in
+  let mini () =
+    let left () =
+      Option.bind (R.get playing) @@ fun { song; live; _ } ->
+      let length = milliseconds song.duration / 1000 in
+      if live then None
+      else Some (Int.max 0 (length - Option.value (R.get elapsed) ~default:0))
+    in
+    let song () =
+      match R.get playing with
+      | None ->
+          Mini_face.song ~title:"Ditty" ~artist:"Nothing is playing" ~left:None
+      | Some { known; _ } ->
+          Mini_face.song ~title:known.title ~artist:known.artist ~left:(left ())
+    in
+    let is_playing () =
+      match R.get status with Playing -> true | Paused | Stopped -> false
+    in
+    (* A song with no cover is seen instead, while the small player is open. *)
+    let seen, set_seen = R.create_signal None in
+    let is_seen =
+      R.create_memo ~equals:Bool.equal (fun () ->
+          Option.is_some (R.get mini_at)
+          && Option.is_none (R.get cover)
+          && is_playing ())
+    in
+    let rec run show before =
+      Eio.Time.Mono.sleep_span mono_clock frame;
+      let now = Eio.Time.Mono.now mono_clock in
+      R.set set_seen
+        (Some
+           (Visualiser.Show.frame show ~turns:(R.get turns) ~width:mini_seen
+              ~height:mini_seen ~elapsed:(Mtime.span before now) (heard ())));
+      run show now
+    in
+    R.create_effect (fun () ->
+        if R.get is_seen then
+          let show = styles_in_turn () in
+          App.fork (fun () -> run show (Eio.Time.Mono.now mono_clock)));
+    let pictured () : Mini_face.pictured =
+      match (R.get cover, R.get status, R.get seen) with
+      | Some file, (Playing | Paused | Stopped), _ -> Cover file
+      | None, (Playing | Paused), Some picture -> Seen picture
+      | None, (Playing | Paused), None | None, Stopped, _ -> No_picture
+    in
+    let transport =
+      <Canvas
+        width=Mini_face.transport_fit.width
+        height=(fun _size -> Mini_face.transport_fit.height)
+        draw=(Mini_face.transport ~playing:(is_playing ())
+                ~pressed:(R.get mini_pressed))
+        on_press=on_mini
+        on_release=(fun () -> R.set set_mini_pressed None)
+        on_key=on_mini_key
+      />
+    in
+    View.focus transport;
+    <Row spacing=Small>
+      <Canvas
+        width=Mini_face.cover_fit.width
+        height=(fun _size -> Mini_face.cover_fit.height)
+        grows=Canvas.Fixed
+        draw=(Mini_face.cover (pictured ()))
+      />
+      <Column spacing=No_spacing>
+        <Canvas
+          width=Mini_face.song_fit.width
+          height=(fun _size -> Mini_face.song_fit.height)
+          draw=(song ())
+        />
+        <Slider
+          thumb=Slider.Triangle
+          thickness=0.8
+          value=(Option.value (R.get along) ~default:0.)
+          enabled=(Option.is_some (R.get along))
+          on_change=seek_along
+        />
+        transport
+      </Column>
+    </Row>
+  in
+  <Popover at=(R.get mini_at) on_dismiss=dismiss_mini>(mini ())</Popover>;
+  let words, set_words = R.create_signal ~equals:String.equal "" in
+  let chosen, set_chosen =
+    R.create_signal ~equals:(Option.equal Int.equal) None
+  in
+  (* As many as the screen has room for. *)
+  let most_found = 8 in
+  let found =
+    R.create_memo (fun () ->
+        if R.get finding then
+          List.filteri
+            (fun i _ -> i < most_found)
+            (Playlist.find (R.get words) (R.get list))
+        else [])
+  in
+  (* The first, until the arrow keys choose one that is still found. *)
+  let best =
+    R.create_memo (fun () ->
+        let places = List.map fst (R.get found) in
+        match R.get chosen with
+        | Some place when List.exists (Int.equal place) places -> Some place
+        | Some _ | None -> List.nth_opt places 0)
+  in
+  let result (place, (song : Playlist.song)) : _ Results.item =
+    let icon : Icon.source =
+      if Station.is_address song.path then File Sys.executable_name
+      else File (source_of song.path).file
+    in
+    {
+      icon;
+      name = song.title;
+      detail = Filename.dirname song.path;
+      group = "";
+      value = place;
+    }
+  in
+  let play_found place =
+    R.set set_finding false;
+    change_selected (Playlist.select place);
+    start place
+  in
+  <Palette
+    shown=(R.get finding)
+    icon=(File Sys.executable_name)
+    hint="Find a song in the playlist"
+    query=(R.get words)
+    on_dismiss=(fun () -> R.set set_finding false)
+    on_query=(fun text ->
+               R.set set_words text;
+               R.set set_chosen None)>
+    <Results
+      items=(List.map result (R.get found))
+      selected=(fun place -> Option.equal Int.equal (R.get best) (Some place))
+      on_select=(fun place -> R.set set_chosen (Some place))
+      on_open=play_found
+      empty="No such song in the playlist"
+    />
+  </Palette>;
+  let asked, set_asked = R.create_signal ~equals:String.equal "" in
+  let answer, set_answer = R.create_signal `Asking in
+  let station_chosen, choose_station =
+    R.create_signal ~equals:(Option.equal String.equal) None
+  in
+  let ask_radio words =
+    match Station.address words with
+    | Some url ->
+        `Found
+          [
+            {
+              Station.url;
+              name = Station.address_name url;
+              detail = "Play this address";
+            };
+          ]
+    | None -> (
+        let answers =
+          Eio.Fiber.List.map
+            (fun url ->
+              Result.bind (fetched url) (fun text ->
+                  Result.map_error Station.error_to_string
+                    (Station.of_answer text)))
+            (Station.search words)
+        in
+        match (List.filter_map Result.to_option answers, answers) with
+        | [], _ :: _ -> `Failed
+        | found, _ -> `Found (Station.merged found))
+  in
+  (* Typing stops for so long before it is asked. *)
+  let pause_typing = Mtime.Span.(400 * ms) in
+  R.create_effect (fun () ->
+      let words = String.trim (R.get asked) in
+      if R.get seeking then (
+        R.set set_answer `Asking;
+        App.fork (fun () ->
+            if not (String.equal words "") then
+              Eio.Time.Mono.sleep_span mono_clock pause_typing;
+            R.set set_answer (ask_radio words))));
+  let stations () =
+    match R.get answer with
+    | `Found stations -> stations
+    | `Asking | `Failed -> []
+  in
+  let best_station =
+    R.create_memo (fun () ->
+        let found = List.map (fun (s : Station.t) -> s.url) (stations ()) in
+        match R.get station_chosen with
+        | Some url when List.exists (String.equal url) found -> Some url
+        | Some _ | None -> List.nth_opt found 0)
+  in
+  let station_result ({ name; url; detail } : Station.t) : _ Results.item =
+    { icon = File Sys.executable_name; name; detail; group = ""; value = url }
+  in
+  let play_station url =
+    let found =
+      List.find_opt
+        (fun (s : Station.t) -> String.equal s.url url)
+        (stations ())
+    in
+    R.set set_seeking false;
+    R.update set_list (fun list ->
+        let list =
+          if Option.is_some (Playlist.place_of url list) then list
+          else Playlist.add [ url ] list
+        in
+        Option.fold found ~none:list ~some:(fun (s : Station.t) ->
+            Playlist.called s.name ~path:url list));
+    Option.iter
+      (fun place ->
+        change_selected (Playlist.select place);
+        start place)
+      (Playlist.place_of url (R.get list))
+  in
+  <Palette
+    shown=(R.get seeking)
+    icon=(File Sys.executable_name)
+    hint="Find a radio station"
+    query=(R.get asked)
+    on_dismiss=(fun () -> R.set set_seeking false)
+    on_query=(fun text ->
+               R.set set_asked text;
+               R.set choose_station None)>
+    <Results
+      items=(List.map station_result (stations ()))
+      selected=(fun url ->
+                 Option.equal String.equal (R.get best_station) (Some url))
+      on_select=(fun url -> R.set choose_station (Some url))
+      on_open=play_station
+      empty=(match R.get answer with
+            | `Asking -> "Asking Radio Browser…"
+            | `Failed -> "Radio Browser cannot be reached"
+            | `Found _ -> "No such station")
+    />
+  </Palette>;
+  let visualiser () =
+    let show = styles_in_turn () in
+    let seen, set_seen = R.create_signal None in
+    let full, set_full = R.create_signal false in
+    let turn_full () = R.update set_full not in
+    let next () = Visualiser.Show.turn show in
+    let least_wide, least_high = Frame_face.least in
+    let side name ~default ~least =
+      let kept, keep = Setting.text name ~default:"" in
+      let value, set_value =
+        R.create_signal
+          (match int_of_string_opt (R.get kept) with
+          | Some side when side >= least && side < 2000 -> side
+          | Some _ | None -> default)
+      in
+      let keep () =
+        ok_or_say "The visualiser"
+          (Result.map_error Setting.error_to_string
+             (keep (string_of_int (R.get value))))
+      in
+      (value, (fun side -> R.set set_value (Int.max least side)), keep)
+    in
+    let width, set_width, keep_width =
+      side "Visualiser width" ~default:440 ~least:least_wide
+    in
+    let height, set_height, keep_height =
+      side "Visualiser height"
+        ~default:(3 * Face.height ~shaded:false)
+        ~least:least_high
+    in
+    (* The whole screen's, while it is full. *)
+    let room = ref None in
+    let drawn () =
+      match (R.get full, !room) with
+      | true, Some ({ width; height; _ } : Drawing.size) ->
+          let wide = seen_height *. width /. Float.max 1. height in
+          ( Float.to_int (Float.max 64. (Float.min 1000. wide)),
+            Float.to_int seen_height )
+      | true, None | false, _ ->
+          let inside =
+            Frame_face.inside ~width:(R.get width) ~height:(R.get height)
+          in
+          (inside.width, inside.height)
+    in
+    let rec run before =
+      Eio.Time.Mono.sleep_span mono_clock frame;
+      let now = Eio.Time.Mono.now mono_clock in
+      let width, height = drawn () in
+      R.set set_seen
+        (Some
+           (Visualiser.Show.frame show ~turns:(R.get turns) ~width ~height
+              ~elapsed:(Mtime.span before now) (heard ())));
+      run now
+    in
+    App.fork (fun () -> run (Eio.Time.Mono.now mono_clock));
+    let around =
+      R.create_memo (fun () ->
+          Frame_face.draw (R.get skin) ~title:"VISUALISER" ~width:(R.get width)
+            ~height:(R.get height))
+    in
+    let drawing () =
+      let { x; y; width; height } : Pixel_canvas.box =
+        Frame_face.inside ~width:(R.get width) ~height:(R.get height)
+      in
+      let picture =
+        match (R.get full, R.get seen) with
+        | false, Some picture ->
+            [
+              Pixel_canvas.Piece
+                { picture; from = { x = 0; y = 0; width; height }; x; y };
+            ]
+        | true, _ | false, None -> []
+      in
+      R.get around @ picture
+    in
+    let pressed = ref None in
+    let press () =
+      let now = Eio.Time.Mono.now mono_clock in
+      let twice =
+        match !pressed with
+        | Some at ->
+            Mtime.Span.is_shorter (Mtime.span at now) ~than:double_click
+        | None -> false
+      in
+      pressed := if twice then None else Some now;
+      if twice then turn_full ()
+    in
+    let on_pointer (what : Pixel_canvas.pointer) ~x ~y =
+      match what with
+      | Pressed (_ : Pixel_canvas.held) -> (
+          match
+            Frame_face.control_at (R.get skin) ~width:(R.get width)
+              ~height:(R.get height) ~x ~y
+          with
+          | Some Close -> turn_visualiser ()
+          | Some Full -> turn_full ()
+          | Some Inside -> press ()
+          | None -> ())
+      | Released ->
+          keep_width ();
+          keep_height ()
+      | Double_clicked -> turn_full ()
+      | Moved | Scrolled -> ()
+    in
+    let on_resize ~width ~height =
+      set_width width;
+      set_height height
+    in
+    let on_typed = function
+      | ' ' -> next ()
+      | 'f' -> turn_full ()
+      | c -> on_key c
+    in
+    let menus = menus ~page:In_turn () in
+    let escape = [ (Window.Escape, turn_visualiser) ] in
+    <Skin_window
+      title="Visualiser"
+      menus
+      shortcuts=escape
+      on_drop=(fun paths -> add_paths paths)
+      on_key=on_typed
+      on_close=(closed turn_visualiser)>
+      <Pixel_canvas
+        width=(R.get width)
+        height=(R.get height)
+        drag=(Frame_face.title_bar ~width:(R.get width))
+        resize=(Frame_face.grip ~width:(R.get width) ~height:(R.get height))
+        on_resize
+        scale=(scale ())
+        drawing=(drawing ())
+        on_pointer
+      />
+    </Skin_window>;
+    Window.while_ full (fun () ->
+        let draw (size : Drawing.size) =
+          room := Some size;
+          let whole : Drawing.rect =
+            { left = 0.; top = 0.; right = size.width; bottom = size.height }
+          in
+          let ground =
+            match R.get seen with
+            | Some picture -> Drawing.pixels picture whole
+            | None -> Drawing.fill black (Drawing.rounded whole)
+          in
+          [ ground; Drawing.area whole () ]
+        in
+        let on_key : Canvas.key -> unit = function
+          | Typed ' ' | Right | Left -> next ()
+          | Typed 'f' | Enter -> turn_full ()
+          | Typed c -> on_key (Char.lowercase_ascii c)
+          | Up | Down | Page_up | Page_down | Home | End | Backspace | Delete
+          | Command _ ->
+              ()
+        in
+        let escape = [ (Window.Escape, turn_full) ] in
+        let size = (36., 22.) in
+        let tall _size = 10. in
+        let canvas =
+          <Canvas
+            width=16.
+            height=tall
+            grows=Canvas.Both
+            draw
+            on_double_press=turn_full
+            on_key
+          />
+        in
+        <Window
+          title="Visualiser full screen"
+          size
+          margin=false
+          shortcuts=escape
+          full_screen=(R.get full)
+          on_close=(closed turn_full)>
+          canvas
+        </Window>;
+        View.focus canvas)
+  in
+  Window.while_ visualiser_shown visualiser;
+  let looks_window () =
+    let in_turn, set_in_turn = Lazy.force in_turn in
+    let keep_in_turn names =
+      R.set set_in_turn names;
+      write_or_say in_turn_file (String.concat "\n" names)
+    in
+    let cache =
+      List.fold_left Filename.concat (Haiku.Folder.find Cache)
+        [ "Ditty"; "Skins" ]
+    in
+    make_folder cache;
+    let worn () = match skin_file () with "" -> None | path -> Some path in
+    Looks.window ~mono_clock ~fetch
+      ~page:(Option.value (R.get looks) ~default:Looks.Skins)
+      {
+        folder = skins;
+        cache;
+        worn = R.Derived worn;
+        wear =
+          (function None -> wear_built_in () | Some path -> wear_or_say path);
+        load = ask_skin;
+      }
+      {
+        all = snd (Lazy.force styles);
+        pictures = style_pictures;
+        in_turn;
+        set_in_turn = keep_in_turn;
+        turns;
+        set_turns = set_of keep_turns;
+        show = show_style;
+      }
+      ~on_drop:open_paths
+      ~on_close:(fun () -> R.set set_looks None)
+  in
+  Window.while_
+    (R.Derived (fun () -> Option.is_some (R.get looks)))
+    looks_window;
+  Window.while_ equalizer_shown (fun () ->
+      let menus = menus () in
+      <Skin_window
+        title="Equalizer"
+        menus
+        shortcuts
+        on_drop=drop_on_equalizer
+        on_key
+        on_close=(closed turn_equalizer)>
+        <Pixel_canvas
+          width=Face.width
+          height=(Face.height ~shaded:(R.get equalizer_shaded))
+          drag=(Equalizer_face.title_bar ~shaded:(R.get equalizer_shaded))
+          scale=(scale ())
+          drawing=(if R.get equalizer_shaded then
+                     Equalizer_face.draw_strip (R.get skin)
+                       ~volume:(R.get volume) ~balance:(R.get balance)
+                   else
+                     Equalizer_face.draw (R.get skin) ~auto:(R.get auto)
+                       (R.get equalizer))
+          on_pointer=on_equalizer
+        />
+      </Skin_window>);
+  Window.while_ list_shown (fun () ->
+      let menus = menus () in
+      <Skin_window
+        title="Playlist"
+        menus
+        shortcuts
+        on_drop=(fun paths -> add_paths paths)
+        on_key
+        on_close=(closed turn_list)>
+        <Pixel_canvas
+          width=(R.get list_width)
+          height=(if R.get list_shaded then Face.height ~shaded:true
+                  else R.get height)
+          drag=(List_face.title_bar ~width:(R.get list_width))
+          scale=(scale ())
+          drawing=(if R.get list_shaded then
+                     List_face.draw_strip (R.get skin) (R.get list)
+                       ~width:(R.get list_width)
+                   else
+                     List_face.draw (R.get skin) (R.get list)
+                       ~elapsed:(R.get elapsed) ~width:(R.get list_width)
+                       ~height:(R.get height) ~first:(first_shown ()))
+          on_drop=drop_on_list
+          on_pointer=on_list
+        />
+      </Skin_window>);
+  let info () =
+    let of_playing f () = Option.fold (R.get playing) ~none:"" ~some:f in
+    let of_song f = of_playing (fun { song; _ } -> f song) in
+    let title = of_playing (fun { known; _ } -> known.title) in
+    let artist = of_song (fun song -> Option.value song.artist ~default:"") in
+    let length =
+      of_playing (fun { song; live; _ } ->
+          if live then ""
+          else
+            let seconds = milliseconds song.duration / 1000 in
+            Printf.sprintf "%d:%02d" (seconds / 60) (seconds mod 60))
+    in
+    let sound =
+      of_playing (fun { song; kbps; _ } ->
+          String.concat ", "
+            (Option.to_list (Option.map (Printf.sprintf "%d kbit/s") kbps)
+            @ [
+                Printf.sprintf "%g kHz" (Float.of_int song.rate /. 1000.);
+                (if song.channels > 1 then "stereo" else "mono");
+              ]))
+    in
+    let of_file f =
+      of_playing (fun { source; live; _ } -> if live then "" else f source.file)
+    in
+    let file = of_file Filename.basename
+    and folder = of_file Filename.dirname in
+    let album_if wanted =
+      of_playing (fun { song; live; _ } ->
+          if Bool.equal live wanted then Option.value song.album ~default:""
+          else "")
+    in
+    let album = album_if false and station = album_if true in
+    let address =
+      of_playing (fun { source; live; _ } -> if live then source.file else "")
+    in
+    <Window
+      title="Song information"
+      resizable=false
+      on_close=(fun () -> R.set set_info_shown false)
+      shortcuts=info_shortcuts>
+      <Details>
+        <Details.Item name="Title">(title ())</Details.Item>
+        <Details.Item name="Artist">(artist ())</Details.Item>
+        <Details.Item name="Album">(album ())</Details.Item>
+        <Details.Item name="Station">(station ())</Details.Item>
+        <Details.Item name="Length">(length ())</Details.Item>
+        <Details.Item name="Sound">(sound ())</Details.Item>
+        <Details.Item name="File">(file ())</Details.Item>
+        <Details.Item name="Folder">(folder ())</Details.Item>
+        <Details.Item name="Address">(address ())</Details.Item>
+      </Details>
+    </Window>
+  in
+  Window.while_ info_shown info
+
+let () =
+  Random.self_init ();
+  (match Player.Former_name.move (folders ()) with
+  | Ok () -> ()
+  | Error (`Former_name _ as e) ->
+      prerr_endline (Player.Former_name.error_to_string e));
+  Eio_main.run @@ fun env ->
+  App.main ~id:signature
+    ~about:
+      {
+        name = "Ditty";
+        version = "0.1";
+        description = "Plays your songs, in any of Winamp 2's skins.";
+        maker = "Sente";
+        since = 2026;
+      } (fun () -> player ~mono_clock:(Eio.Stdenv.mono_clock env))

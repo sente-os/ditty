@@ -1,0 +1,613 @@
+open Guitype
+module R = Reactive
+module Museum = Player.Museum
+module Skin_folder = Player.Skin_folder
+module Style = Visualiser.Style
+
+type page = Skins | Museum | In_turn | Styles
+
+type skins = {
+  folder : string;
+  cache : string;
+  worn : string option R.accessor;
+  wear : string option -> unit;
+  load : unit -> unit;
+}
+
+type styles = {
+  all : Style.t list;
+  pictures : string;
+  in_turn : string list R.accessor;
+  set_in_turn : string list -> unit;
+  turns : bool R.accessor;
+  set_turns : bool -> unit;
+  show : Style.t -> unit;
+}
+
+let same_page a b =
+  match (a, b) with
+  | Skins, Skins | Museum, Museum | In_turn, In_turn | Styles, Styles -> true
+  | (Skins | Museum | In_turn | Styles), _ -> false
+
+(* Typing stops for so long before the museum is asked. *)
+let pause = Mtime.Span.(500 * ms)
+
+(* Of its pictures, at once. *)
+let fetches = 6
+let skin_shape = Float.of_int 275 /. Float.of_int 348
+let style_shape = 4. /. 3.
+
+let holds name ~words =
+  Option.is_some
+    (Player.Cover.find
+       (String.lowercase_ascii words)
+       (String.lowercase_ascii name))
+
+let say what why =
+  (Dialog.alert ~kind:Stop
+     ~text:(what ^ "\n\n" ^ why)
+     ~buttons:[ ("OK", ()) ]
+     ()
+    : unit)
+
+let same_text = Option.equal String.equal
+
+(* Whole or not at all. *)
+let write path data =
+  let part = path ^ ".part" in
+  match
+    Out_channel.with_open_bin part (fun file -> output_string file data)
+  with
+  | () -> (
+      match Sys.rename part path with
+      | () -> true
+      | exception Sys_error _ -> false)
+  | exception Sys_error _ -> false
+
+let read path =
+  match In_channel.with_open_bin path In_channel.input_all with
+  | data -> Ok data
+  | exception Sys_error why -> Error why
+
+let skin_of data =
+  Result.map_error Player.Skin.error_to_string
+    (Player.Skin.read ~base:Player.Built_in.skin data)
+
+let write_portrait file skin =
+  write file (Player.Bmp.encode (Player.Portrait.draw skin))
+
+(* Pictures that come one by one: whether a file is there. *)
+let arrivals () =
+  let there = Hashtbl.create 64 in
+  let count, set_count = R.create_signal ~equals:Int.equal 0 in
+  let came file =
+    if not (Hashtbl.mem there file) then (
+      Hashtbl.replace there file ();
+      R.update set_count succ)
+  in
+  let picture file =
+    ignore (R.get count : int);
+    if Hashtbl.mem there file then Some file else None
+  in
+  (came, picture)
+
+(* The skins a person has, the built-in one first. *)
+let own_page (skins : skins) ~files ~refresh ~words =
+  let came, picture = arrivals () in
+  let built_in = Filename.concat skins.cache "built-in.bmp" in
+  let portrait ({ id; _ } : Skin_folder.file) =
+    Filename.concat skins.cache (id ^ ".bmp")
+  in
+  R.create_effect (fun () ->
+      let files = R.get files in
+      App.fork (fun () ->
+          let draw file skin =
+            if
+              Eio_unix.run_in_systhread (fun () ->
+                  match skin () with
+                  | Ok skin -> write_portrait file skin
+                  | Error (_ : string) -> false)
+            then came file
+          in
+          (* Another version of Ditty may draw it otherwise. *)
+          draw built_in (fun () -> Ok Player.Built_in.skin);
+          List.iter
+            (fun (skin : Skin_folder.file) ->
+              let file = portrait skin in
+              if Sys.file_exists file then came file
+              else draw file (fun () -> Result.bind (read skin.path) skin_of))
+            files));
+  let selected, set_selected =
+    R.create_signal (Some (R.untrack (fun () -> R.get skins.worn)))
+  in
+  let is_selected path = Option.equal same_text (R.get selected) (Some path) in
+  let covers () =
+    let found name = holds name ~words:(R.get words) in
+    let cover value title file : _ Covers.cover =
+      { title; picture = picture file; icon = None; note = ""; value }
+    in
+    List.filter
+      (fun (c : _ Covers.cover) -> found c.title)
+      (cover None "Built-in skin" built_in
+      :: List.map
+           (fun (f : Skin_folder.file) ->
+             cover (Some f.path) f.name (portrait f))
+           (R.get files))
+  in
+  let covers = R.create_memo covers in
+  let current () =
+    List.find_opt
+      (fun (c : _ Covers.cover) -> is_selected c.value)
+      (R.get covers)
+  in
+  let is_worn value = same_text value (R.get skins.worn) in
+  let said () =
+    match current () with
+    | Some c -> if is_worn c.value then c.title ^ " (worn now)" else c.title
+    | None -> ""
+  in
+  let remove = function
+    | None -> ()
+    | Some path as value -> (
+        if is_worn value then skins.wear None;
+        match Haiku.Trash.move path with
+        | Ok () -> refresh ()
+        | Error (`Storage _ as e) -> say "The skin" (Haiku.error_to_string e))
+  in
+  let on_current f () =
+    Option.iter (fun (c : _ Covers.cover) -> f c.value) (current ())
+  in
+  let empty : Covers.empty =
+    {
+      title = "Nothing found";
+      hint = "None of your skins has that in its name.";
+    }
+  in
+  <Column spacing=No_spacing>
+    <Covers
+      covers=(R.get covers)
+      selected=is_selected
+      on_select=(R.set set_selected)
+      on_open=skins.wear
+      on_delete=remove
+      aspect=skin_shape
+      empty
+    />
+    <Separator />
+    <Column margin=true>
+      <Row>
+        <Label truncate=true>(said ())</Label>
+        <Button on_click=skins.load>"Load skin…"</Button>
+        <Button
+          enabled=(match current () with
+                  | Some { value = Some _; _ } -> true
+                  | Some _ | None -> false)
+          on_click=(on_current remove)>
+          "Move to Trash"
+        </Button>
+        <Button
+          enabled=(match current () with
+                  | Some c -> not (is_worn c.value)
+                  | None -> false)
+          on_click=(on_current skins.wear)>
+          "Wear"
+        </Button>
+      </Row>
+    </Column>
+  </Column>
+
+(* How the museum's answer is getting on. *)
+type asking = Asking | More | All | Failed
+
+let museum_page ~mono_clock ~fetch (skins : skins) ~files ~shown ~words =
+  let came, picture = arrivals () in
+  let there (skin : Museum.skin) =
+    Filename.concat skins.cache (skin.id ^ ".png")
+  in
+  let found, set_found = R.create_signal [] in
+  let state, set_state = R.create_signal Asking in
+  let selected, set_selected = R.create_signal ~equals:same_text None in
+  (* Set when the next page, or the one that failed, is wanted. *)
+  let wanted = Eio.Stream.create 1 in
+  let want () = if Eio.Stream.is_empty wanted then Eio.Stream.add wanted () in
+  let fetch_pictures found =
+    Eio.Fiber.List.iter ~max_fibers:fetches
+      (fun skin ->
+        let file = there skin in
+        if Sys.file_exists file then came file
+        else
+          match fetch ~url:(Museum.picture skin) file with
+          | Ok () -> came file
+          (* Its name is enough. *)
+          | Error (_ : string) -> ())
+      found
+  in
+  let ask ~search from =
+    let answer = Filename.concat skins.cache "museum.json" in
+    Result.bind
+      (fetch ~url:(Museum.page ~search from) answer)
+      (fun () ->
+        Result.bind (read answer) (fun json ->
+            Result.map_error Museum.error_to_string (Museum.page_of_string json)))
+  in
+  let add (page : Museum.page) =
+    R.batch (fun () ->
+        R.set set_state (if page.last then All else More);
+        R.update set_found (fun before ->
+            before
+            @ List.filter
+                (fun (skin : Museum.skin) ->
+                  not
+                    (List.exists
+                       (fun (b : Museum.skin) -> String.equal b.id skin.id)
+                       before))
+                page.skins))
+  in
+  let browse search =
+    Eio.Switch.run @@ fun sw ->
+    let rec from at =
+      R.set set_state Asking;
+      match ask ~search at with
+      | Error (_ : string) ->
+          R.set set_state Failed;
+          Eio.Stream.take wanted;
+          from at
+      | Ok page ->
+          add page;
+          Eio.Fiber.fork ~sw (fun () -> fetch_pictures page.skins);
+          if not page.last then (
+            Eio.Stream.take wanted;
+            from (at + Museum.page_size))
+    in
+    from 0
+  in
+  (* What it was last asked while shown, so coming back asks nothing. *)
+  let last = ref None in
+  let search =
+    R.create_memo ~equals:same_text (fun () ->
+        if R.get shown then last := Some (String.trim (R.get words));
+        !last)
+  in
+  let typed = ref false in
+  R.create_effect (fun () ->
+      Option.iter
+        (fun search ->
+          App.fork (fun () ->
+              if !typed then Eio.Time.Mono.sleep_span mono_clock pause;
+              typed := true;
+              R.batch (fun () ->
+                  R.set set_found [];
+                  R.set set_selected None);
+              browse search))
+        (R.get search));
+  let current () =
+    List.find_opt
+      (fun (skin : Museum.skin) -> same_text (R.get selected) (Some skin.id))
+      (R.get found)
+  in
+  let kept (skin : Museum.skin) =
+    List.find_opt
+      (fun (f : Skin_folder.file) -> String.equal f.id skin.id)
+      (R.get files)
+  in
+  let fetching, set_fetching = R.create_signal ~equals:same_text None in
+  let get (skin : Museum.skin) =
+    let file = Filename.concat skins.cache (skin.id ^ ".wsz") in
+    let ( let* ) = Result.bind in
+    let* () = fetch ~url:(Museum.file skin) file in
+    let data = read file in
+    (match Sys.remove file with () -> () | exception Sys_error _ -> ());
+    let* data = data in
+    let* (_ : Player.Skin.t) = skin_of data in
+    Result.map_error Skin_folder.error_to_string
+      (Skin_folder.keep ~folder:skins.folder ~name:skin.name data)
+  in
+  let wear id =
+    match
+      ( List.find_opt
+          (fun (skin : Museum.skin) -> String.equal skin.id id)
+          (R.get found),
+        R.get fetching )
+    with
+    | None, _ | Some _, Some _ -> ()
+    | Some skin, None -> (
+        match kept skin with
+        | Some file -> skins.wear (Some file.path)
+        | None -> (
+            R.set set_fetching (Some skin.name);
+            let got =
+              Fun.protect
+                (fun () -> get skin)
+                ~finally:(fun () -> R.set set_fetching None)
+            in
+            match got with
+            | Ok file -> skins.wear (Some file.path)
+            | Error why -> say skin.name why))
+  in
+  let covers =
+    R.create_memo (fun () ->
+        List.map
+          (fun (skin : Museum.skin) : _ Covers.cover ->
+            {
+              title = skin.name;
+              picture = picture (there skin);
+              icon = None;
+              note = "…";
+              value = skin.id;
+            })
+          (R.get found))
+  in
+  let is_worn skin =
+    match kept skin with
+    | Some file -> same_text (R.get skins.worn) (Some file.path)
+    | None -> false
+  in
+  let said () =
+    match (R.get fetching, current (), R.get state) with
+    | Some name, _, _ -> "Fetching " ^ name ^ "…"
+    | None, _, Failed -> "The museum cannot be reached."
+    | None, Some skin, (Asking | More | All) ->
+        if is_worn skin then skin.name ^ " (worn now)" else skin.name
+    | None, None, Asking -> "Asking the museum…"
+    | None, None, (More | All) -> ""
+  in
+  let empty () : Covers.empty =
+    match R.get state with
+    | Asking -> { title = "Winamp Skin Museum"; hint = "Asking for its skins…" }
+    | Failed ->
+        {
+          title = "Winamp Skin Museum";
+          hint = "Its skins come from the Internet.";
+        }
+    | More | All ->
+        {
+          title = "Nothing found";
+          hint = "No skin of the museum's matches that.";
+        }
+  in
+  let failed () =
+    match R.get state with Failed -> true | Asking | More | All -> false
+  in
+  let on_end () =
+    match R.get state with More -> want () | Asking | All | Failed -> ()
+  in
+  <Column spacing=No_spacing>
+    <Covers
+      covers=(R.get covers)
+      selected=(fun id -> same_text (R.get selected) (Some id))
+      on_select=(R.set set_selected)
+      on_open=wear
+      on_end
+      aspect=skin_shape
+      empty=(empty ())
+    />
+    <Separator />
+    <Column margin=true>
+      <Row>
+        <Label truncate=true>(said ())</Label>
+        <Show when_=(failed ())>
+          (fun () -> <Button on_click=want>"Try again"</Button>)
+        </Show>
+        <Button
+          enabled=(match (current (), R.get fetching) with
+                  | Some skin, None -> not (is_worn skin)
+                  | Some _, Some _ | None, _ -> false)
+          on_click=(fun () -> Option.iter wear (R.get selected))>
+          "Wear"
+        </Button>
+      </Row>
+    </Column>
+  </Column>
+
+(* The visualiser's styles, those [among] says. *)
+let styles_page (styles : styles) ~among ~empty ~words ~on_delete =
+  let selected, set_selected = R.create_signal ~equals:same_text None in
+  let covers =
+    R.create_memo (fun () ->
+        let words = R.get words and among = among () in
+        List.filter_map
+          (fun ({ name; _ } : Style.t) : _ Covers.cover option ->
+            if among name && holds name ~words then
+              Some
+                {
+                  title = name;
+                  picture =
+                    Some (Filename.concat styles.pictures (name ^ ".jpg"));
+                  icon = None;
+                  note = "";
+                  value = name;
+                }
+            else None)
+          styles.all)
+  in
+  let is_selected name = same_text (R.get selected) (Some name) in
+  let current () =
+    match
+      List.find_opt
+        (fun (c : _ Covers.cover) -> is_selected c.value)
+        (R.get covers)
+    with
+    | Some c -> Some c.value
+    | None -> None
+  in
+  let show name =
+    Option.iter styles.show
+      (List.find_opt
+         (fun (style : Style.t) -> String.equal style.name name)
+         styles.all)
+  in
+  let in_turn name = List.exists (String.equal name) (R.get styles.in_turn) in
+  let set_in_turn name in_turn =
+    let others =
+      List.filter
+        (fun other -> not (String.equal other name))
+        (R.get styles.in_turn)
+    in
+    styles.set_in_turn (if in_turn then others @ [ name ] else others)
+  in
+  let some () = Option.is_some (current ()) in
+  <Column spacing=No_spacing>
+    <Covers
+      covers=(R.get covers)
+      selected=is_selected
+      on_select=(R.set set_selected)
+      on_open=show
+      on_delete
+      aspect=style_shape
+      empty=(empty ())
+    />
+    <Separator />
+    <Column margin=true>
+      <Row>
+        <Checkbox checked=(R.get styles.turns) on_toggle=styles.set_turns>
+          "Change by itself"
+        </Checkbox>
+        <Glue />
+        <Checkbox
+          enabled=(some ())
+          checked=(match current () with
+                  | Some name -> in_turn name
+                  | None -> false)
+          on_toggle=(fun on ->
+                      Option.iter (fun name -> set_in_turn name on) (current ()))>
+          "Show in turn"
+        </Checkbox>
+        <Button
+          enabled=(some ()) on_click=(fun () -> Option.iter show (current ()))>
+          "Show"
+        </Button>
+      </Row>
+    </Column>
+  </Column>
+
+let window ~mono_clock ~fetch ~page skins (styles : styles) ~on_drop ~on_close =
+  let page, set_page = R.create_signal page in
+  let behind, set_behind = R.create_signal [] in
+  let ahead, set_ahead = R.create_signal [] in
+  let go next =
+    if not (same_page next (R.get page)) then (
+      R.update set_behind (List.cons (R.get page));
+      R.set set_ahead [];
+      R.set set_page next)
+  in
+  let step ~from ~set_from ~onto =
+    match R.get from with
+    | [] -> ()
+    | next :: rest ->
+        R.set set_from rest;
+        R.update onto (List.cons (R.get page));
+        R.set set_page next
+  in
+  let back () = step ~from:behind ~set_from:set_behind ~onto:set_ahead in
+  let forward () = step ~from:ahead ~set_from:set_ahead ~onto:set_behind in
+  let words, set_words = R.create_signal ~equals:String.equal "" in
+  let files, set_files = R.create_signal [] in
+  let refresh () = R.set set_files (Skin_folder.files skins.folder) in
+  (* One worn may have been put there. *)
+  R.create_effect (fun () ->
+      ignore (R.get skins.worn : string option);
+      refresh ());
+  let is_shown value () = same_page (R.get page) value in
+  let nothing : Covers.empty =
+    { title = "Nothing found"; hint = "No visual has that in its name." }
+  in
+  let in_turn name = List.exists (String.equal name) (R.get styles.in_turn) in
+  let own = own_page skins ~files ~refresh ~words in
+  let museum =
+    museum_page ~mono_clock ~fetch skins ~files
+      ~shown:(R.Derived (is_shown Museum))
+      ~words
+  in
+  let turned =
+    styles_page styles
+      ~among:(fun () -> in_turn)
+      ~words
+      ~on_delete:(fun name ->
+        styles.set_in_turn
+          (List.filter
+             (fun other -> not (String.equal other name))
+             (R.get styles.in_turn)))
+      ~empty:(fun () ->
+        match R.get styles.in_turn with
+        | [] ->
+            {
+              title = "None in turn";
+              hint = "Tick Show in turn on those you like, among all visuals.";
+            }
+        | _ :: _ -> nothing)
+  in
+  let every =
+    styles_page styles
+      ~among:(fun () _name -> true)
+      ~words
+      ~empty:(fun () -> nothing)
+      ~on_delete:(fun (_ : string) -> ())
+  in
+  let index () =
+    match R.get page with
+    | Skins -> 0
+    | Museum -> 1
+    | In_turn -> 2
+    | Styles -> 3
+  in
+  let lines () =
+    let entry icon text value =
+      Sidebar.Entry { icon = Icon.Type icon; text; value }
+    in
+    let counted name count = Printf.sprintf "%s (%d)" name count in
+    let known =
+      List.length
+        (List.filter (fun ({ name; _ } : Style.t) -> in_turn name) styles.all)
+    in
+    [
+      Sidebar.Heading "Skins";
+      entry "application/x-vnd.be-directory"
+        (counted "My skins" (1 + List.length (R.get files)))
+        Skins;
+      entry "application/x-vnd.be-bookmark" "Winamp Skin Museum" Museum;
+      Heading "Visuals";
+      entry "video" (counted "Shown in turn" known) In_turn;
+      entry "image" (counted "All visuals" (List.length styles.all)) Styles;
+    ]
+  in
+  let search =
+    <Text_field
+      label="Search:" width=15. text=(R.get words) on_change=(R.set set_words)
+    />
+  in
+  let has list () = match R.get list with [] -> false | _ :: _ -> true in
+  let toolbar =
+    <Navigator>
+      <Navigator.Back enabled=(has behind ()) on_click=back />
+      <Navigator.Forward enabled=(has ahead ()) on_click=forward />
+      <Glue />
+      search
+    </Navigator>
+  in
+  let shortcuts =
+    [
+      (Window.Escape, back);
+      (Command Left_arrow, back);
+      (Command Right_arrow, forward);
+      (Command (Char 'f'), fun () -> View.focus search);
+    ]
+  in
+  let size = (64., 40.) in
+  <Window
+    title="Skins and visuals"
+    size
+    margin=false
+    toolbar
+    shortcuts
+    on_drop
+    on_close>
+    <Row spacing=No_spacing>
+      <Sidebar
+        lines=(lines ())
+        selected=(fun value -> same_page value (R.get page))
+        on_select=go
+      />
+      <Separator />
+      <Pages shown=(index ())>own museum turned every</Pages>
+    </Row>
+  </Window>

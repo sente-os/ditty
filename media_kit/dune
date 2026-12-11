@@ -1,0 +1,46 @@
+(library
+ (name media_kit)
+ (libraries eio eio.unix mtime unix)
+ (foreign_archives media_kit_toolkit)
+ (c_library_flags
+  (:include link_flags.sexp)))
+
+; The Media Kit is Haiku's. Elsewhere it is stubs that refuse a call, so the
+; Mac builds and lints all of it.
+
+(foreign_library
+ (archive_name media_kit_toolkit)
+ (enabled_if
+  (= %{system} beos))
+ (language cxx)
+ (names sound_stubs media_keys_stubs)
+ (flags
+  (:standard
+   -std=c++17
+   -Wall
+   -I/boot/system/develop/headers/private/shared
+   -I/boot/system/develop/headers/private/media/experimental))
+ (extra_deps dr_flac.h equalizer.h source.h station.h))
+
+(foreign_library
+ (archive_name media_kit_toolkit)
+ (enabled_if
+  (<> %{system} beos))
+ (language c)
+ (names elsewhere_stubs))
+
+(rule
+ (enabled_if
+  (= %{system} beos))
+ (action
+  (with-stdout-to
+   link_flags.sexp
+   (echo "(-lmedia -lcurl -lbe -lstdc++)"))))
+
+(rule
+ (enabled_if
+  (<> %{system} beos))
+ (action
+  (with-stdout-to
+   link_flags.sexp
+   (echo "()"))))
