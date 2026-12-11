@@ -1,5 +1,5 @@
 #!/bin/bash
-NAME=ditty VERSION=0.1 REVISION=7
+NAME=ditty VERSION=0.1 REVISION=10
 SUMMARY="Ditty, a player that wears Winamp 2's skins"
 DESCRIPTION="Plays the songs the system can read, MP3, AAC, FLAC, Ogg and \
 WAV among them, in a skin of its own or any made for Winamp 2."

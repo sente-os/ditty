@@ -225,6 +225,6 @@
 ; This repository's own.
 
 (per-path
- (paths */bin/** bin/** looks/** test/test_looks.mlx)
+ (paths */bin/** bin/** looks/** test/test_looks.mlx test/test_views.mlx test/test_results.mlx)
  (ignore open-of-ordinary-module)
  (reason "open Guitype: its tags name the components, the vocabulary every view is written in"))

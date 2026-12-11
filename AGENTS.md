@@ -20,6 +20,8 @@ They run on any system: what only Haiku has is stubs elsewhere
 media_kit/   the Media Kit for OCaml: songs opened, played, sought
 player/      skins, its windows' faces, playlists, stations, covers
 visualiser/  MilkDrop's presets: their language and what it draws
+views/       the shelf of covers skins and visuals are on
+results/     what a search found, under its words
 looks/       the window skins and visuals are chosen in
 bin/         the program; stills.ml draws the visuals' pictures
 test/        tests

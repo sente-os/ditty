@@ -11,3 +11,17 @@
  (libraries looks player visualiser guitype alcotest eio eio_main mtime)
  (preprocess
   (pps ppx_guitype)))
+
+(test
+ (name test_views)
+ (modules test_views)
+ (libraries views guitype eio eio_main alcotest)
+ (preprocess
+  (pps ppx_guitype)))
+
+(test
+ (name test_results)
+ (modules test_results)
+ (libraries results guitype eio eio_main alcotest)
+ (preprocess
+  (pps ppx_guitype)))
