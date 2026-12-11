@@ -2,6 +2,10 @@
 // every program whether it takes the key and gives it to one that does. They
 // are not taken as a player of the system's media controls, which puts a
 // second icon in Deskbar's tray for any program that does.
+//
+// Only air/OS has them, and their header: on Haiku none is ever pressed.
+
+#if __has_include(<MediaKeys.h>)
 
 #include <Application.h>
 #include <MediaKeys.h>
@@ -109,3 +113,18 @@ value media_kit_keys_pressed(value handle) {
 }
 
 }  // extern "C"
+
+#else
+
+extern "C" {
+#include <caml/alloc.h>
+#include <caml/mlvalues.h>
+
+value media_kit_keys_create(value) { return caml_copy_nativeint(0); }
+value media_kit_keys_close(value) { return Val_unit; }
+value media_kit_keys_playing(value, value) { return Val_unit; }
+value media_kit_keys_pressed(value) { return Val_none; }
+
+}  // extern "C"
+
+#endif
