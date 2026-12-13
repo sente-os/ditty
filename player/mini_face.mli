@@ -1,5 +1,5 @@
 (** The parts of the small player under Ditty's icon in Deskbar's tray that are
-    drawn, as Haiku's MediaPlayer draws its own. *)
+    drawn; its buttons are guitype's media buttons. *)
 
 type fit = { width : float; height : float }
 (** A part's size, in ems. *)
@@ -22,15 +22,3 @@ val song :
   Guitype.Drawing.size ->
   'a Guitype.Drawing.t list
 (** What plays, and how many seconds of it are left. *)
-
-type button = Previous | Play | Stop | Next
-
-val same_button : button -> button -> bool
-val transport_fit : fit
-
-val transport :
-  playing:bool ->
-  pressed:button option ->
-  Guitype.Drawing.size ->
-  button Guitype.Drawing.t list
-(** As wide as the room it has. *)
