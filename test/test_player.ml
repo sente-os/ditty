@@ -3,7 +3,6 @@ module Face = Player.Face
 module Skin = Player.Skin
 module Frame_face = Player.Frame_face
 module Cover = Player.Cover
-module Mini_face = Player.Mini_face
 module Playlist = Player.Playlist
 module List_face = Player.List_face
 module Station = Player.Station
@@ -648,46 +647,6 @@ let a_cover_is_found () =
   check "not another's" None (result "Grimes" "Genesis");
   check "nothing" None ""
 
-let the_small_player_answers () =
-  let em = 10. in
-  let fit = Mini_face.transport_fit in
-  let size : Guitype.Drawing.size =
-    {
-      width = fit.width *. em;
-      height = fit.height *. em;
-      em;
-      read = (fun ?height:_ _ -> None);
-      seen =
-        (fun () ->
-          {
-            left = 0.;
-            top = 0.;
-            right = fit.width *. em;
-            bottom = fit.height *. em;
-          });
-    }
-  in
-  let drawn = Mini_face.transport ~playing:true ~pressed:None size in
-  let at x =
-    List.find_map
-      (function
-        | Guitype.Drawing.Area (rect, button)
-          when Guitype.Drawing.contains rect { x; y = 10. } ->
-            Some button
-        | Area _ | Shape _ -> None)
-      drawn
-  in
-  let check name expected x =
-    Alcotest.(check bool)
-      name true
-      (Option.equal Mini_face.same_button expected (at x))
-  in
-  check "previous" (Some Previous) 18.;
-  check "play" (Some Play) 56.;
-  check "stop" (Some Stop) 93.;
-  check "next" (Some Next) 130.;
-  check "past them" None 155.
-
 let bitmaps_come_back () =
   let picture width height =
     Picture.make ~width ~height
@@ -1278,8 +1237,6 @@ let () =
           Alcotest.test_case "what is left is shown" `Quick
             what_is_left_is_shown;
           Alcotest.test_case "sliders slide" `Quick sliders_slide;
-          Alcotest.test_case "the small player answers" `Quick
-            the_small_player_answers;
           Alcotest.test_case "the list scrolls" `Quick the_list_scrolls;
           Alcotest.test_case "a wide list is whole" `Quick a_wide_list_is_whole;
           Alcotest.test_case "colours are read" `Quick colours_are_read;

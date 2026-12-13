@@ -1222,14 +1222,9 @@ let player ~mono_clock =
       Option.iter
         (fun keys -> Media_keys.set_playing keys playing)
         (R.get media_keys));
-  let mini_pressed, set_mini_pressed =
-    R.create_signal ~equals:(Option.equal Mini_face.same_button) None
-  in
-  let on_mini (button : Mini_face.button) =
-    R.set set_mini_pressed (Some button);
-    match button with
+  let on_mini : Media_buttons.button -> unit = function
     | Previous -> act Previous
-    | Play -> play_or_pause ()
+    | Play_pause -> play_or_pause ()
     | Stop -> act Stop
     | Next -> act Next
   in
@@ -1753,18 +1748,22 @@ let player ~mono_clock =
       | None, (Playing | Paused), Some picture -> Seen picture
       | None, (Playing | Paused), None | None, Stopped, _ -> No_picture
     in
-    let transport =
+    let state () : Media_buttons.state =
+      match R.get status with
+      | Playing -> Playing
+      | Paused -> Paused
+      | Stopped -> Stopped
+    in
+    let known () = Option.is_some (R.get playing) in
+    let title =
       <Canvas
-        width=Mini_face.transport_fit.width
-        height=(fun _size -> Mini_face.transport_fit.height)
-        draw=(Mini_face.transport ~playing:(is_playing ())
-                ~pressed:(R.get mini_pressed))
-        on_press=on_mini
-        on_release=(fun () -> R.set set_mini_pressed None)
+        width=Mini_face.song_fit.width
+        height=(fun _size -> Mini_face.song_fit.height)
+        draw=(song ())
         on_key=on_mini_key
       />
     in
-    View.focus transport;
+    View.focus title;
     <Row spacing=Small>
       <Canvas
         width=Mini_face.cover_fit.width
@@ -1773,11 +1772,7 @@ let player ~mono_clock =
         draw=(Mini_face.cover (pictured ()))
       />
       <Column spacing=No_spacing>
-        <Canvas
-          width=Mini_face.song_fit.width
-          height=(fun _size -> Mini_face.song_fit.height)
-          draw=(song ())
-        />
+        title
         <Slider
           thumb=Slider.Triangle
           thickness=0.8
@@ -1785,7 +1780,9 @@ let player ~mono_clock =
           enabled=(Option.is_some (R.get along))
           on_change=seek_along
         />
-        transport
+        <Media_buttons
+          state=(state ()) previous=(known ()) next=(known ()) on_press=on_mini
+        />
       </Column>
     </Row>
   in
@@ -2279,7 +2276,7 @@ let () =
     ~about:
       {
         name = "Ditty";
-        version = "0.1";
+        version = "0.1.0";
         description = "Plays your songs, in any of Winamp 2's skins.";
         maker = "Sente";
         since = 2026;
