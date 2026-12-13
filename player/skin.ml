@@ -74,14 +74,7 @@ let color text =
     else text
   in
   if String.length digits <> 6 then None
-  else
-    Option.map
-      (fun packed ->
-        Guitype.Color.rgb
-          ~red:((packed lsr 16) land 0xff)
-          ~green:((packed lsr 8) land 0xff)
-          ~blue:(packed land 0xff))
-      (int_of_string_opt ("0x" ^ digits))
+  else Option.map Guitype.Color.of_hex (int_of_string_opt ("0x" ^ digits))
 
 (* Winamp's, for a skin that names none. *)
 let winamp =

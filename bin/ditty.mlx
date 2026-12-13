@@ -26,7 +26,7 @@ let seen_height = 300.
 
 (* How many pixels a side it draws in the small player. *)
 let mini_seen = 160
-let black = Drawing.Rgb (Color.rgb ~red:0 ~green:0 ~blue:0)
+let black = Drawing.Rgb Color.black
 let greeting = "Ditty: drop a song here"
 
 (* Two presses this near are a double click. *)
@@ -60,12 +60,7 @@ let is_skin = is_a [ ".wsz" ]
 
 let ok_or_say what = function
   | Ok () -> ()
-  | Error why ->
-      (Dialog.alert ~kind:Stop
-         ~text:(what ^ "\n\n" ^ why)
-         ~buttons:[ ("OK", ()) ]
-         ()
-        : unit)
+  | Error why -> Dialog.tell ~kind:Stop (what ^ "\n\n" ^ why)
 
 let deskbar_item = "/boot/system/data/Ditty/Deskbar item"
 let styles_file = "/boot/system/data/Ditty/Visuals.zip"
@@ -200,13 +195,13 @@ let songs_of path =
 
 let folders () : Player.Former_name.folders =
   {
-    settings = Haiku.Folder.find Settings;
-    data = Haiku.Folder.find Data;
-    cache = Haiku.Folder.find Cache;
+    settings = Files.folder Settings;
+    data = Files.folder Data;
+    cache = Files.folder Cache;
   }
 
 let skins_folder () =
-  List.fold_left Filename.concat (Haiku.Folder.find Data) [ "Ditty"; "Skins" ]
+  List.fold_left Filename.concat (Files.folder Data) [ "Ditty"; "Skins" ]
 
 let read_skin path =
   match In_channel.with_open_bin path In_channel.input_all with
@@ -227,8 +222,7 @@ let presets_of path =
       ]
   | ([] | _ :: _ :: _) as presets -> presets
 
-let presets_folder () =
-  Filename.concat (Haiku.Folder.find Settings) "Ditty presets"
+let presets_folder () = Filename.concat (Files.folder Settings) "Ditty presets"
 
 let own_presets () =
   let folder = presets_folder () in
@@ -333,7 +327,7 @@ let playing_station ~url ~name { Sound.kbps; song; name = _ } said =
 (* Pictures of songs, kept so each is looked for once: an empty file is one
    that nothing has. *)
 let covers () =
-  List.fold_left Filename.concat (Haiku.Folder.find Cache) [ "Ditty"; "Covers" ]
+  List.fold_left Filename.concat (Files.folder Cache) [ "Ditty"; "Covers" ]
 
 let rec make_folder path =
   if not (Sys.file_exists path) then (
@@ -445,14 +439,13 @@ let player ~mono_clock =
       (Result.map_error Setting.error_to_string (keep value))
   in
   let kept_level name ~default ~least =
-    let kept, keep = Setting.text name ~default:"" in
+    let kept, keep = Setting.number name ~default in
     let level =
-      match float_of_string_opt (R.get kept) with
-      | Some level when level >= least && level <= 1. -> level
-      | Some _ | None -> default
+      let level = R.get kept in
+      if level >= least && level <= 1. then level else default
     in
     let level, set = R.create_signal ~equals:Float.equal level in
-    (level, set, fun () -> set_of keep (Printf.sprintf "%.3f" (R.get level)))
+    (level, set, fun () -> set_of keep (R.get level))
   in
   let volume, set_volume, keep_volume =
     kept_level "Volume" ~default:0.8 ~least:0.
@@ -488,7 +481,7 @@ let player ~mono_clock =
   (* Where the position's thumb is held, until it is let go. *)
   let sought, set_sought = R.create_signal None in
   let list_file =
-    Filename.concat (Haiku.Folder.find Settings) "Ditty playlist.m3u"
+    Filename.concat (Files.folder Settings) "Ditty playlist.m3u"
   in
   let list, set_list =
     R.create_signal
@@ -911,9 +904,7 @@ let player ~mono_clock =
   in
   let turn_visualiser () = turn visualiser_shown keep_visualiser_shown in
   let styles = lazy (styles ()) in
-  let in_turn_file =
-    Filename.concat (Haiku.Folder.find Settings) "Ditty visuals"
-  in
+  let in_turn_file = Filename.concat (Files.folder Settings) "Ditty visuals" in
   let in_turn =
     lazy
       (R.create_signal
@@ -997,19 +988,19 @@ let player ~mono_clock =
     | Playlist -> turn_list ()
     | Menu | Minimize | Volume | Balance | Position -> ()
   in
-  let height_kept, keep_height = Setting.text "Playlist height" ~default:"" in
+  let height_kept, keep_height = Setting.int "Playlist height" ~default:0 in
   let height, set_height =
     R.create_signal
-      (match int_of_string_opt (R.get height_kept) with
-      | Some height when height > 0 && height < 2000 -> height
-      | Some _ | None -> List_face.height_of ~rows:9)
+      (let height = R.get height_kept in
+       if height > 0 && height < 2000 then height
+       else List_face.height_of ~rows:9)
   in
-  let width_kept, keep_list_width = Setting.text "Playlist width" ~default:"" in
+  let width_kept, keep_list_width = Setting.int "Playlist width" ~default:0 in
   let list_width, set_list_width =
     R.create_signal ~equals:Int.equal
-      (match int_of_string_opt (R.get width_kept) with
-      | Some width when width > 0 && width < 2000 -> List_face.width_of width
-      | Some _ | None -> List_face.least_width)
+      (let width = R.get width_kept in
+       if width > 0 && width < 2000 then List_face.width_of width
+       else List_face.least_width)
   in
   let first, set_first = R.create_signal 0 in
   let first_shown () =
@@ -1049,24 +1040,26 @@ let player ~mono_clock =
   let find () = R.set set_finding true in
   let seeking, set_seeking = R.create_signal ~equals:Bool.equal false in
   let find_station () = R.set set_seeking true in
-  let on_key = function
-    | 'z' -> act Previous
-    | 'x' -> act Play
-    | 'c' -> act Pause
-    | 'v' -> act Stop
-    | 'b' -> act Next
-    | 's' -> act Shuffle
-    | 'r' -> act Repeat
-    | 'l' -> act Open
-    | '\127' -> remove ()
-    | '\n' -> Option.iter start (Playlist.selected (R.get list))
-    | 'j' -> find ()
-    | 'i' -> find_station ()
-    | '\028' -> seek_by (-1)
-    | '\029' -> seek_by 1
-    | '\030' -> change_selected (Playlist.move_selection (-1))
-    | '\031' -> change_selected (Playlist.move_selection 1)
-    | _ -> ()
+  let on_key : Key.t -> unit = function
+    | Char 'z' -> act Previous
+    | Char 'x' -> act Play
+    | Char 'c' -> act Pause
+    | Char 'v' -> act Stop
+    | Char 'b' -> act Next
+    | Char 's' -> act Shuffle
+    | Char 'r' -> act Repeat
+    | Char 'l' -> act Open
+    | Delete -> remove ()
+    | Enter -> Option.iter start (Playlist.selected (R.get list))
+    | Char 'j' -> find ()
+    | Char 'i' -> find_station ()
+    | Left -> seek_by (-1)
+    | Right -> seek_by 1
+    | Up -> change_selected (Playlist.move_selection (-1))
+    | Down -> change_selected (Playlist.move_selection 1)
+    | Char _ | Page_up | Page_down | Home | End | Escape | Backspace | Command _
+      ->
+        ()
   in
   let slide (control : Face.control) x =
     Option.iter
@@ -1236,13 +1229,13 @@ let player ~mono_clock =
              (Int64.of_float (part *. Mtime.Span.to_float_ns song.duration))))
       (R.get playing)
   in
-  let on_mini_key : Canvas.key -> unit = function
-    | Typed ' ' -> play_or_pause ()
+  let on_mini_key : Key.t -> unit = function
+    | Char ' ' -> play_or_pause ()
     | Left -> act Previous
     | Right -> act Next
-    | Typed c -> on_key (Char.lowercase_ascii c)
-    | Up | Down | Page_up | Page_down | Home | End | Enter | Backspace | Delete
-    | Command _ ->
+    | Char c -> on_key (Char (Char.lowercase_ascii c))
+    | Up | Down | Page_up | Page_down | Home | End | Enter | Escape | Backspace
+    | Delete | Command _ ->
         ()
   in
   (* A click on the icon closes it by taking the keyboard from it, and would
@@ -1627,8 +1620,8 @@ let player ~mono_clock =
         | Some Size ->
             ok_or_say "The playlist"
               (Result.map_error Setting.error_to_string
-                 (keep_height (string_of_int (R.get height))));
-            set_of keep_list_width (string_of_int (R.get list_width))
+                 (keep_height (R.get height)));
+            set_of keep_list_width (R.get list_width)
         | Some
             ( Close | Shade | Add | Remove | Select | Arrange | List_file
             | Transport _ | Scroll )
@@ -1639,16 +1632,15 @@ let player ~mono_clock =
   App.on_quit quit;
   let info_shortcuts =
     [
-      (Window.Escape, fun () -> R.set set_info_shown false);
+      (Key.Escape, fun () -> R.set set_info_shown false);
       (Command (Char 'i'), turn_info);
     ]
   in
   let closed turn () = if not !quitting then turn () in
   let shortcuts =
     [
-      ( Window.Command Up_arrow,
-        fun () -> change_selected (Playlist.move_selected (-1)) );
-      (Command Down_arrow, fun () -> change_selected (Playlist.move_selected 1));
+      (Key.Command Up, fun () -> change_selected (Playlist.move_selected (-1)));
+      (Command Down, fun () -> change_selected (Playlist.move_selected 1));
       (Command (Char 'a'), fun () -> R.update set_list Playlist.select_all);
       (Command (Char 'i'), turn_info);
     ]
@@ -1953,17 +1945,15 @@ let player ~mono_clock =
     let next () = Visualiser.Show.turn show in
     let least_wide, least_high = Frame_face.least in
     let side name ~default ~least =
-      let kept, keep = Setting.text name ~default:"" in
+      let kept, keep = Setting.int name ~default in
       let value, set_value =
         R.create_signal
-          (match int_of_string_opt (R.get kept) with
-          | Some side when side >= least && side < 2000 -> side
-          | Some _ | None -> default)
+          (let side = R.get kept in
+           if side >= least && side < 2000 then side else default)
       in
       let keep () =
         ok_or_say "The visualiser"
-          (Result.map_error Setting.error_to_string
-             (keep (string_of_int (R.get value))))
+          (Result.map_error Setting.error_to_string (keep (R.get value)))
       in
       (value, (fun side -> R.set set_value (Int.max least side)), keep)
     in
@@ -2053,13 +2043,13 @@ let player ~mono_clock =
       set_width width;
       set_height height
     in
-    let on_typed = function
-      | ' ' -> next ()
-      | 'f' -> turn_full ()
-      | c -> on_key c
+    let on_typed : Key.t -> unit = function
+      | Char ' ' -> next ()
+      | Char 'f' -> turn_full ()
+      | key -> on_key key
     in
     let menus = menus ~page:In_turn () in
-    let escape = [ (Window.Escape, turn_visualiser) ] in
+    let escape = [ (Key.Escape, turn_visualiser) ] in
     <Skin_window
       title="Visualiser"
       menus
@@ -2080,7 +2070,6 @@ let player ~mono_clock =
     </Skin_window>;
     Window.while_ full (fun () ->
         let draw (size : Drawing.size) =
-          room := Some size;
           let whole : Drawing.rect =
             { left = 0.; top = 0.; right = size.width; bottom = size.height }
           in
@@ -2091,15 +2080,15 @@ let player ~mono_clock =
           in
           [ ground; Drawing.area whole () ]
         in
-        let on_key : Canvas.key -> unit = function
-          | Typed ' ' | Right | Left -> next ()
-          | Typed 'f' | Enter -> turn_full ()
-          | Typed c -> on_key (Char.lowercase_ascii c)
-          | Up | Down | Page_up | Page_down | Home | End | Backspace | Delete
-          | Command _ ->
+        let on_key : Key.t -> unit = function
+          | Char ' ' | Right | Left -> next ()
+          | Char 'f' | Enter -> turn_full ()
+          | Char c -> on_key (Char (Char.lowercase_ascii c))
+          | Up | Down | Page_up | Page_down | Home | End | Escape | Backspace
+          | Delete | Command _ ->
               ()
         in
-        let escape = [ (Window.Escape, turn_full) ] in
+        let escape = [ (Key.Escape, turn_full) ] in
         let size = (36., 22.) in
         let tall _size = 10. in
         let canvas =
@@ -2110,6 +2099,7 @@ let player ~mono_clock =
             draw
             on_double_press=turn_full
             on_key
+            on_size=(fun size -> room := Some size)
           />
         in
         <Window
@@ -2131,8 +2121,7 @@ let player ~mono_clock =
       write_or_say in_turn_file (String.concat "\n" names)
     in
     let cache =
-      List.fold_left Filename.concat (Haiku.Folder.find Cache)
-        [ "Ditty"; "Skins" ]
+      List.fold_left Filename.concat (Files.folder Cache) [ "Ditty"; "Skins" ]
     in
     make_folder cache;
     let worn () = match skin_file () with "" -> None | path -> Some path in

@@ -233,12 +233,12 @@ let canvas ~items ~selected ~on_select ~on_open ~on_reveal =
       | Down -> go 1
       | Enter -> chosen on_open
       | Command Enter -> Option.iter chosen on_reveal
-      | Command (Typed ('1' .. '9' as c)) ->
+      | Command (Char ('1' .. '9' as c)) ->
           Option.iter
             (fun item -> on_open item.value)
             (List.nth_opt (items ()) (Char.code c - Char.code '1'))
-      | Left | Right | Page_up | Page_down | Home | End | Backspace | Delete
-      | Typed _ | Command _ ->
+      | Left | Right | Page_up | Page_down | Home | End | Escape | Backspace
+      | Delete | Char _ | Command _ ->
           ())
     ()
 
