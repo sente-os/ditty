@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A search of skins or visuals that finds nothing says so in the middle of
+  the page, as Bento and Games do.
 - Built on guitype 0.5.
 
 ## 0.1.0 (2026-12-13)

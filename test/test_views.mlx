@@ -49,8 +49,9 @@ let heard_is heard expected =
 let shelf_shows t text =
   shown t
     [
-      "scroll";
-      ("  canvas" ^ if String.equal text "" then "" else " \"" ^ text ^ "\"");
+      "pages";
+      "  scroll";
+      ("    canvas" ^ if String.equal text "" then "" else " \"" ^ text ^ "\"");
     ]
 
 let covers_act_on_what_is_shown () =
@@ -68,7 +69,7 @@ let covers_act_on_what_is_shown () =
       heard_is heard [ "opened Contra" ];
       R.set set_covers [];
       Headless.settle t;
-      shelf_shows t "No games Add one")
+      shown t [ "pages"; "  canvas \"No games Add one\"" ])
     ()
 
 let covers_go_by_the_keys () =

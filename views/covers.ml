@@ -4,6 +4,8 @@ module Icon = Guitype.Icon
 module Drawing = Guitype.Drawing
 module Canvas = Guitype.Canvas
 module Scroll = Guitype.Scroll
+module Empty = Guitype.Empty
+module Pages = Guitype.Pages
 
 type 'a cover = {
   title : string;
@@ -163,14 +165,6 @@ let draw_cover plan ~read ~lines ~selected i (c : _ cover) =
   @ List.concat (List.mapi title (lines ~em ~wide:plan.wide c.title))
   @ [ Drawing.area cell (Some c.value) ]
 
-let draw_empty { title; hint } ({ width; em; _ } : Drawing.size) =
-  let says ?bold size y text =
-    Drawing.text ~align:Center ?bold ~within:width muted ~size
-      { x = width /. 2.; y }
-      text
-  in
-  [ says ~bold:true (em *. 1.3) (em *. 9.) title; says em (em *. 11.) hint ]
-
 let drawn { tall; gap; _ } ({ top; bottom; _ } : Drawing.rect) =
   let row y = Float.to_int (Float.floor ((y -. gap) /. (tall +. gap))) in
   let more = bottom -. top in
@@ -207,7 +201,7 @@ let make ~covers ~selected ~on_select ~on_open ?(on_delete = fun _ -> ())
     (match R.get covers with
     | [] ->
         R.set set_at_end false;
-        draw_empty (R.get empty) size
+        []
     | covers ->
         let first, last = drawn plan (size.seen ()) in
         R.set set_at_end (last >= rows plan (List.length covers) - 1);
@@ -263,4 +257,17 @@ let make ~covers ~selected ~on_select ~on_open ?(on_delete = fun _ -> ())
   R.create_effect (fun () ->
       ignore (R.get count : int);
       if R.get at_end then R.untrack on_end);
-  Scroll.make ~border:(Const false) ~children:[ Const canvas ] ()
+  let nothing =
+    Empty.make ~document:(Const true)
+      ~title:(Derived (fun () -> (R.get empty).title))
+      ~hint:(Derived (fun () -> (R.get empty).hint))
+      ()
+  in
+  Pages.make
+    ~shown:(Derived (fun () -> if R.get count = 0 then 1 else 0))
+    ~children:
+      [
+        Const (Scroll.make ~border:(Const false) ~children:[ Const canvas ] ());
+        Const nothing;
+      ]
+    ()
