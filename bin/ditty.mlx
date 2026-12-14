@@ -41,6 +41,9 @@ let is_a types path =
     types
 
 let signature = "application/x-vnd.sente-ditty"
+let src = Logs.Src.create "ditty" ~doc:"Ditty, the program"
+
+module L = (val Logs.src_log src : Logs.LOG)
 
 (* The types the system gives those files. *)
 let mime_types =
@@ -52,8 +55,9 @@ let open_songs () =
       match Haiku.File_type.claim ("audio/" ^ kind) ~app:signature with
       | Ok () -> ()
       | Error e ->
-          prerr_endline
-            ("Ditty could not open songs: " ^ Haiku.error_to_string e))
+          L.warn (fun m ->
+              m "Ditty could not claim audio/%s songs: %s" kind
+                (Haiku.error_to_string e)))
     mime_types
 
 let is_skin = is_a [ ".wsz" ]
@@ -79,13 +83,16 @@ let styles () =
   with
   | Ok pack -> (Visualiser.Pack.best pack, Visualiser.Pack.all pack)
   | Error why ->
-      prerr_endline ("Ditty's visuals: " ^ why);
+      L.warn (fun m ->
+          m "Ditty could not read its visuals, %s: %s" styles_file why);
       ([], [])
 
 let say_of_deskbar = function
   | Ok () -> ()
   | Error e ->
-      prerr_endline ("Ditty and Deskbar's tray: " ^ Haiku.error_to_string e)
+      L.warn (fun m ->
+          m "Ditty could not change its item in Deskbar's tray: %s"
+            (Haiku.error_to_string e))
 
 let read path =
   match In_channel.with_open_bin path In_channel.input_all with
@@ -2255,11 +2262,12 @@ let player ~mono_clock =
   Window.while_ info_shown info
 
 let () =
+  Log.setup ();
   Random.self_init ();
   (match Player.Former_name.move (folders ()) with
   | Ok () -> ()
   | Error (`Former_name _ as e) ->
-      prerr_endline (Player.Former_name.error_to_string e));
+      L.warn (fun m -> m "%s" (Player.Former_name.error_to_string e)));
   Eio_main.run @@ fun env ->
   App.main ~id:signature
     ~about:

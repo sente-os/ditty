@@ -9,6 +9,7 @@
   visualiser
   eio
   eio_main
+  logs
   eio.unix
   mtime
   unix)
