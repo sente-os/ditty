@@ -1754,6 +1754,10 @@ let player ~mono_clock =
       | Stopped -> Stopped
     in
     let known () = Option.is_some (R.get playing) in
+    let skips : Media_buttons.button -> bool = function
+      | Previous | Next -> known ()
+      | Play_pause | Stop -> true
+    in
     let title =
       <Canvas
         width=Mini_face.song_fit.width
@@ -1780,7 +1784,10 @@ let player ~mono_clock =
           on_change=seek_along
         />
         <Media_buttons
-          state=(state ()) previous=(known ()) next=(known ()) on_press=on_mini
+          state=(state ())
+          buttons=[ Previous; Play_pause; Stop; Next ]
+          enabled=skips
+          on_press=on_mini
         />
       </Column>
     </Row>
