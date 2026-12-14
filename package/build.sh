@@ -3,6 +3,7 @@ NAME=ditty VERSION=0.1.0 REVISION=1
 SUMMARY="Ditty, a player that wears Winamp 2's skins"
 DESCRIPTION="Plays the songs the system can read, MP3, AAC, FLAC, Ogg and \
 WAV among them, in a skin of its own or any made for Winamp 2."
+CATEGORIES="audio"
 LICENSE="MIT" COPYRIGHT="2026 Sente"
 HOMEPAGE="https://getsente.io"
 . "$(dirname "$0")/../lib.sh"
