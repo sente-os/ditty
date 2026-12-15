@@ -40,6 +40,7 @@ let style_shape = 4. /. 3.
 
 (* As wide as the visuals' covers may be, for every page, so the window's
    limits stay the same whichever is shown. *)
+let narrowest = Covers.narrowest style_shape
 let widest = Covers.widest style_shape
 
 let holds name ~words =
@@ -170,6 +171,7 @@ let own_page (skins : skins) ~files ~refresh ~words =
       on_open=skins.wear
       on_delete=remove
       aspect=skin_shape
+      narrowest
       widest
       empty
     />
@@ -379,6 +381,7 @@ let museum_page ~mono_clock ~fetch (skins : skins) ~files ~shown ~words =
       on_open=wear
       on_end
       aspect=skin_shape
+      narrowest
       widest
       empty=(empty ())
     />
@@ -455,6 +458,7 @@ let styles_page (styles : styles) ~among ~empty ~words ~on_delete =
       on_open=show
       on_delete
       aspect=style_shape
+      narrowest
       widest
       empty=(empty ())
     />

@@ -24,7 +24,12 @@ let sides aspect =
   let high = 13. *. Float.sqrt (box /. aspect) in
   (high *. aspect, high)
 
-let widest aspect = 1.5 +. (5. *. (fst (sides aspect) +. 1.5)) +. 0.5
+(* So many columns of covers of the aspect across, with their gaps. *)
+let across columns aspect =
+  1.5 +. (Float.of_int columns *. (fst (sides aspect) +. 1.5)) +. 0.5
+
+let narrowest = across 3
+let widest = across 5
 
 type plan = {
   em : float;
@@ -175,8 +180,9 @@ let drawn { tall; gap; _ } ({ top; bottom; _ } : Drawing.rect) =
   (row (top -. more), row (bottom +. more))
 
 let make ~covers ~selected ~on_select ~on_open ?(on_delete = fun _ -> ())
-    ?(on_end = fun () -> ()) ?(aspect : float R.fixed = Const box) ?widest:most
-    ?(empty = R.Const { title = ""; hint = "" }) () =
+    ?(on_end = fun () -> ()) ?(aspect : float R.fixed = Const box)
+    ?narrowest:least ?widest:most ?(empty = R.Const { title = ""; hint = "" })
+    () =
   R.untrack @@ fun () ->
   let aspect = R.fixed aspect in
   let plan = plan ~aspect in
@@ -279,10 +285,13 @@ let make ~covers ~selected ~on_select ~on_open ?(on_delete = fun _ -> ())
                    (Frame.make
                       ~width:
                         (Const
-                           (Frame.At_most
-                              (match most with
-                              | Some most -> R.fixed most
-                              | None -> widest aspect)))
+                           (Frame.Between
+                              ( (match least with
+                                | Some least -> R.fixed least
+                                | None -> narrowest aspect),
+                                match most with
+                                | Some most -> R.fixed most
+                                | None -> widest aspect )))
                       ~children:[ Const canvas ] ());
                ]
              ());
