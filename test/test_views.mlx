@@ -51,7 +51,9 @@ let shelf_shows t text =
     [
       "pages";
       "  scroll";
-      ("    canvas" ^ if String.equal text "" then "" else " \"" ^ text ^ "\"");
+      "    canvas"
+      ^ (if String.equal text "" then "" else " \"" ^ text ^ "\"")
+      ^ " [width at most 58.25]";
     ]
 
 let covers_act_on_what_is_shown () =

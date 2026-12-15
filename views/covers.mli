@@ -18,6 +18,14 @@ val make :
   ?on_delete:('a -> unit) ->
   ?on_end:(unit -> unit) ->
   ?aspect:float Guitype.Reactive.fixed ->
+  ?widest:float Guitype.Reactive.fixed ->
   ?empty:empty Guitype.Reactive.accessor ->
   unit ->
   Guitype.View.t
+(** The covers in as many columns as fit, the room left over shared among their
+    gaps so the last ends at the edge. They are no wider than [widest] ems, five
+    columns of covers of [aspect] unless given: a window whose pages have covers
+    of several shapes gives each page the same [widest]. *)
+
+val widest : float -> float
+(** How wide five columns of covers of the shape are, in ems. *)
