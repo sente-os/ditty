@@ -14,6 +14,8 @@ type followed = { path : string; part : part option; song : song }
 
 type t = {
   handle : handle;
+  listen : Radio.listener -> string -> string;
+  sw : Eio.Switch.t;
   happened : Unix.file_descr;
   mutable number : int; (* Of what was last asked to follow. *)
   mutable following : (int * followed) option;
@@ -60,21 +62,29 @@ external leave_ : handle -> unit = "media_kit_leave"
 
 type station_handle = nativeint
 
-external station_ : string -> station_handle = "media_kit_station"
+(* What has come of it, shared with the station that reads it. *)
+type stream = nativeint
+
+external stream_ : unit -> stream = "media_kit_stream"
+external append_ : stream -> string -> bool = "media_kit_stream_append"
+external say_ : stream -> string -> unit = "media_kit_stream_say"
+external finish_ : stream -> string -> unit = "media_kit_stream_finish"
+external stop_stream_ : stream -> unit = "media_kit_stream_stop"
+external drop_stream_ : stream -> unit = "media_kit_stream_drop"
+external station_ : stream -> station_handle = "media_kit_station"
 external connect_ : station_handle -> string = "media_kit_station_connect"
 external stop_ : station_handle -> unit = "media_kit_station_stop"
 external drop_ : station_handle -> unit = "media_kit_station_drop"
 
-(* Why not, a name, how many kilobits a second, a rate and how many
-   channels. *)
-external tune_ : handle -> station_handle -> string * string * int * int * int
+(* Why not, a rate and how many channels. *)
+external tune_ : handle -> station_handle -> string * int * int
   = "media_kit_tune"
 
 let span microseconds =
   Mtime.Span.of_uint64_ns
     (Int64.mul (Int64.of_int (Int.max 0 microseconds)) 1000L)
 
-let create ~sw =
+let create ~sw ~net ~mono_clock ~web =
   let happened, signal = Unix.pipe ~cloexec:true () in
   Unix.set_nonblock signal;
   let handle = create_ signal in
@@ -82,7 +92,14 @@ let create ~sw =
       close_ handle;
       Unix.close signal;
       Unix.close happened);
-  { handle; happened; number = 0; following = None }
+  {
+    handle;
+    listen = Radio.listen web ~net ~mono_clock;
+    sw;
+    happened;
+    number = 0;
+    following = None;
+  }
 
 let known text = if String.equal text "" then None else Some text
 
@@ -139,8 +156,38 @@ let leave t = leave_ t.handle
 
 type station = { name : string option; kbps : int option; song : song }
 
+(* Into the stream until the station that reads it is gone. A system thread
+   runs to its end whatever becomes of its fiber, so one that waits for room is
+   told to end. *)
+let fetch t stream listener url =
+  Eio.Fiber.fork_daemon ~sw:t.sw (fun () ->
+      Fun.protect
+        ~finally:(fun () -> drop_stream_ stream)
+        (fun () ->
+          let over = ref false in
+          Eio.Fiber.first
+            (fun () ->
+              finish_ stream (t.listen listener url);
+              over := true)
+            (fun () ->
+              Fun.protect Eio.Fiber.await_cancel ~finally:(fun () ->
+                  if not !over then stop_stream_ stream)));
+      `Stop_daemon)
+
 let tune t url =
-  let station = station_ url in
+  let stream = stream_ () in
+  let station = station_ stream in
+  let name = ref "" and kbps = ref 0 in
+  fetch t stream
+    {
+      named = (fun said -> name := said);
+      kbps = (fun said -> kbps := said);
+      sound =
+        (fun sound ->
+          Eio_unix.run_in_systhread (fun () -> append_ stream sound));
+      says = say_ stream;
+    }
+    url;
   (* A system thread runs to its end whatever becomes of its fiber, so it is
      told to end. *)
   let connected = ref false in
@@ -167,11 +214,11 @@ let tune t url =
   match why with
   | "" -> (
       match tune_ t.handle station with
-      | "", name, kbps, rate, channels ->
+      | "", rate, channels ->
           Ok
             {
-              name = known (Text.utf_8 name);
-              kbps = (if kbps > 0 then Some kbps else None);
+              name = known (Text.utf_8 !name);
+              kbps = (if !kbps > 0 then Some !kbps else None);
               song =
                 {
                   title = None;
@@ -182,7 +229,7 @@ let tune t url =
                   channels;
                 };
             }
-      | why, _, _, _, _ -> Error (`Sound why))
+      | why, _, _ -> Error (`Sound why))
   | why ->
       drop_ station;
       Error (`Sound why)

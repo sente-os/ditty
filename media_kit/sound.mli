@@ -18,7 +18,12 @@ type error = [ `Sound of string ]
 
 val error_to_string : error -> string
 
-val create : sw:Eio.Switch.t -> t
+val create :
+  sw:Eio.Switch.t ->
+  net:_ Eio.Net.t ->
+  mono_clock:_ Eio.Time.Mono.t ->
+  web:Guitype_web.t ->
+  t
 (** Silent until a song is opened, and after [sw] ends. *)
 
 type part = { from : int; until : int option }

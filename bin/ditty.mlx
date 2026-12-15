@@ -560,14 +560,14 @@ let write path data =
 
 let timeout = Mtime.Span.(30 * s)
 
-let fetch ~url path =
-  match Download.file ~timeout ~url path with
+let fetch web ~url path =
+  match Guitype_web.download web ~timeout ~url path with
   | Ok Fetched -> Ok ()
   | Ok Not_found -> Error "The server has no such file."
-  | Error (`Download _ as e) -> Error (Download.error_to_string e)
+  | Error (`Download _ as e) -> Error (Guitype_web.error_to_string e)
 
 (* What is at a URL. *)
-let fetched url =
+let fetched web url =
   match Filename.temp_file "ditty" ".answer" with
   | exception Sys_error why -> Error why
   | file ->
@@ -575,26 +575,26 @@ let fetched url =
         ~finally:(fun () ->
           match Sys.remove file with () -> () | exception Sys_error _ -> ())
         (fun () ->
-          Result.bind (fetch ~url file) (fun () ->
+          Result.bind (fetch web ~url file) (fun () ->
               Option.to_result ~none:"It cannot be read." (read file)))
 
 (* Where a station's sound is: some addresses are of a list that says so. *)
-let sound_of_address url =
+let sound_of_address web url =
   if not (Station.is_list url) then Ok url
   else
     Result.map_error
       (fun why -> `Sound why)
-      (Result.bind (fetched url) (fun text ->
+      (Result.bind (fetched web url) (fun text ->
            Option.to_result ~none:"There is no station at that address."
              (Station.address_in text)))
 
 (* Fetched into [file]. An answer that could not be had is none yet, and is
    asked for again when the song is next played. *)
-let fetch_cover (song : Cover.song) file =
+let fetch_cover web (song : Cover.song) file =
   let answer = file ^ ".json" in
   let unsure = ref false in
   let get url path =
-    match Download.file ~timeout ~url path with
+    match Guitype_web.download web ~timeout ~url path with
     | Ok Fetched -> true
     | Ok Not_found -> false
     | Error (`Download _) ->
@@ -618,7 +618,7 @@ let fetch_cover (song : Cover.song) file =
   if not (found || !unsure) then write file "";
   found
 
-let cover_of path (song : Cover.song) =
+let cover_of web path (song : Cover.song) =
   let folder = covers () in
   make_folder folder;
   let file key = Filename.concat folder (Digest.to_hex (Digest.string key)) in
@@ -641,11 +641,11 @@ let cover_of path (song : Cover.song) =
           else if
             (not (Sys.file_exists kept))
             && (not (String.equal song.artist ""))
-            && fetch_cover song kept
+            && fetch_cover web song kept
           then Some kept
           else None)
 
-let player ~mono_clock =
+let player ~net ~web ~mono_clock =
   let skin, set_skin = R.create_signal Player.Built_in.skin in
   let skin_kept, keep_skin_file = Setting.text "Skin" ~default:"" in
   let skin_file () = Player.Former_name.path (folders ()) (R.get skin_kept) in
@@ -764,7 +764,7 @@ let player ~mono_clock =
     let outcome =
       Eio.Fiber.first
         (fun () ->
-          Some (Result.bind (sound_of_address url) (Sound.tune (sound ()))))
+          Some (Result.bind (sound_of_address web url) (Sound.tune (sound ()))))
         (fun () ->
           Eio.Promise.await left;
           None)
@@ -890,7 +890,7 @@ let player ~mono_clock =
   let followed = ref None in
   App.fork (fun () ->
       Eio.Switch.run @@ fun sw ->
-      let sound = Sound.create ~sw in
+      let sound = Sound.create ~sw ~net ~mono_clock ~web in
       Eio.Promise.resolve made sound;
       make_ready ();
       let rec after () =
@@ -1399,7 +1399,7 @@ let player ~mono_clock =
       match R.get covered with
       | None -> R.set set_cover None
       | Some (file, known) ->
-          App.fork (fun () -> R.set set_cover (cover_of file known)));
+          App.fork (fun () -> R.set set_cover (cover_of web file known)));
   let play_or_pause () =
     match R.get status with Playing -> pause () | Paused | Stopped -> play ()
   in
@@ -2137,7 +2137,7 @@ let player ~mono_clock =
         let answers =
           Eio.Fiber.List.map
             (fun url ->
-              Result.bind (fetched url) (fun text ->
+              Result.bind (fetched web url) (fun text ->
                   Result.map_error Station.error_to_string
                     (Station.of_answer text)))
             (Station.search words)
@@ -2403,7 +2403,7 @@ let player ~mono_clock =
     in
     make_folder cache;
     let worn () = match skin_file () with "" -> None | path -> Some path in
-    Looks.window ~mono_clock ~fetch
+    Looks.window ~mono_clock ~fetch:(fetch web)
       ~page:(Option.value (R.get looks) ~default:Looks.Skins)
       {
         folder = skins;
@@ -2492,13 +2492,18 @@ let () =
   | Ok () -> ()
   | Error (`Former_name _ as e) ->
       L.warn (fun m -> m "%s" (Player.Former_name.error_to_string e)));
+  let about =
+    {
+      App.name = "Ditty";
+      version = "0.1.0";
+      description = "Plays your songs, in any of Winamp 2's skins.";
+      maker = "Sente";
+      since = 2026;
+    }
+  in
   Eio_main.run @@ fun env ->
-  App.main ~id:signature
-    ~about:
-      {
-        name = "Ditty";
-        version = "0.1.0";
-        description = "Plays your songs, in any of Winamp 2's skins.";
-        maker = "Sente";
-        since = 2026;
-      } (fun () -> player ~mono_clock:(Eio.Stdenv.mono_clock env))
+  Eio.Switch.run @@ fun sw ->
+  let mono_clock = Eio.Stdenv.mono_clock env in
+  let net = Eio.Stdenv.net env in
+  let web = Guitype_web.create ~sw ~net ~mono_clock ~about in
+  App.main ~id:signature ~about (fun () -> player ~net ~web ~mono_clock)

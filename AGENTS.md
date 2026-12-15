@@ -18,6 +18,7 @@ They run on any system: what only Haiku has is stubs elsewhere
 
 ```
 media_kit/   the Media Kit for OCaml: songs opened, played, sought
+radio/       a station reached over HTTP, and what it says plays
 player/      skins, its windows' faces, playlists, stations, covers
 visualiser/  MilkDrop's presets: their language and what it draws
 views/       the shelf of covers skins and visuals are on

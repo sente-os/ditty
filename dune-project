@@ -52,6 +52,14 @@
    (>= 2.1.0))
   (zipc
    (>= 0.2.0))
+  (spindle-client
+   (and
+    (>= 0.18.0)
+    (< 0.19.0)))
+  (spindle-http
+   (>= 0.18.0))
+  (uri
+   (>= 4.4.0))
   (mlx
    (>= 0.12))
   (alcotest

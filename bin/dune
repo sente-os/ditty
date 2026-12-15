@@ -3,6 +3,7 @@
  (libraries
   guitype
   guitype.haiku
+  guitype-web
   looks
   results
   media_kit

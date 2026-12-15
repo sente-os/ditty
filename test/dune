@@ -34,3 +34,8 @@
  (libraries results guitype eio eio_main alcotest)
  (preprocess
   (pps ppx_guitype)))
+
+(test
+ (name test_radio)
+ (modules test_radio)
+ (libraries radio guitype guitype-web eio eio_main alcotest))

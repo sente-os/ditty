@@ -36,4 +36,4 @@ unzip -q visuals_pictures.zip -d "$STAGE$PREFIX/data/Ditty/Visuals"
 MENU=$STAGE$PREFIX/data/deskbar/menu/Applications
 mkdir -p "$MENU"
 ln -s ../../../../apps/Ditty "$MENU/Ditty"
-create_package lib:libcurl
+create_package lib:libgmp
