@@ -1,6 +1,7 @@
 (* Ditty, a player that wears Winamp 2's skins. *)
 
 open Guitype
+module Haiku = Guitype_haiku
 module R = Reactive
 module Face = Player.Face
 module Skin = Player.Skin

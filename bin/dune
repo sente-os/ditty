@@ -2,6 +2,7 @@
  (names ditty stills)
  (libraries
   guitype
+  guitype.haiku
   looks
   results
   media_kit
