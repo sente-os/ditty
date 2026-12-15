@@ -22,10 +22,11 @@ val make :
   ?empty:empty Guitype.Reactive.accessor ->
   unit ->
   Guitype.View.t
-(** The covers in as many columns as fit, the room left over shared among their
-    gaps so the last ends at the edge. They are no wider than [widest] ems, five
-    columns of covers of [aspect] unless given: a window whose pages have covers
-    of several shapes gives each page the same [widest]. *)
+(** The covers in as many columns as fit, a fixed gap apart from the left, as
+    Tracker's icons are, what is left over on the right. They are no wider than
+    [widest] ems, five columns of covers of [aspect] unless given: a window
+    whose pages have covers of several shapes gives each page the same [widest].
+*)
 
 val widest : float -> float
 (** How wide five columns of covers of the shape are, in ems. *)
