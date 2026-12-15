@@ -58,6 +58,14 @@
    (and
     :with-test
     (>= 1.9.1)))
+  (qcheck-core
+   (and
+    :with-test
+    (>= 0.25)))
+  (qcheck-alcotest
+   (and
+    :with-test
+    (>= 0.25)))
   (ocaml-lsp-server
    (and
     :with-dev-setup

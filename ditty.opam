@@ -18,6 +18,8 @@ depends: [
   "zipc" {>= "0.2.0"}
   "mlx" {>= "0.12"}
   "alcotest" {with-test & >= "1.9.1"}
+  "qcheck-core" {with-test & >= "0.25"}
+  "qcheck-alcotest" {with-test & >= "0.25"}
   "ocaml-lsp-server" {with-dev-setup & >= "1.25.0"}
   "ocamlmerlin-mlx" {with-dev-setup & >= "0.12"}
   "ocamlformat" {with-dev-setup & = "0.29.0"}

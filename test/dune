@@ -1,7 +1,16 @@
 (tests
- (names test_player test_visualiser)
- (modules test_player test_visualiser)
- (libraries player visualiser media_kit guitype alcotest mtime zipc))
+ (names test_player test_visualiser test_tag)
+ (modules test_player test_visualiser test_tag)
+ (libraries
+  player
+  visualiser
+  media_kit
+  guitype
+  alcotest
+  qcheck-core
+  qcheck-alcotest
+  mtime
+  zipc))
 
 ; The window skins and visuals are chosen in, on a screen that is text.
 

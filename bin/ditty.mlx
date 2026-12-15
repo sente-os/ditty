@@ -17,6 +17,7 @@ module Skin_folder = Player.Skin_folder
 module Cue = Player.Cue
 module Station = Player.Station
 module Media_keys = Media_kit.Media_keys
+module Tag = Player.Tag
 
 (* How often a moving title moves, by a pixel, and the time is read. *)
 let frame = Mtime.Span.(33 * ms)
@@ -330,6 +331,214 @@ let playing_station ~url ~name { Sound.kbps; song; name = _ } said =
     source = { file = url; part = None; track = None };
     live = true;
   }
+
+(* What File info shows of a song: its tags, which may be changed unless it
+   says why not, and what its sound is. *)
+type info = {
+  path : string;  (** In the list. *)
+  file : string;
+  tags : Tag.t;
+  unchangeable : string option;
+  length : string;
+  sound : string;
+}
+
+let info_of path (song : Sound.song) =
+  let source = source_of path in
+  let song = told source.track song in
+  let told : Tag.t =
+    {
+      Tag.empty with
+      title = Option.value song.title ~default:"";
+      artist = Option.value song.artist ~default:"";
+      album = Option.value song.album ~default:"";
+    }
+  in
+  let tags, unchangeable, format, bytes =
+    match (Tag.read source.file, source.part) with
+    | Ok (Some (file : Tag.file)), None ->
+        (file.tags, None, Some file.format, Some file.sound)
+    | Ok (Some file), Some _ ->
+        ( told,
+          Some "It is a track of a CUE sheet, which names it.",
+          Some file.format,
+          None )
+    | Ok None, None ->
+        ( told,
+          Some "Ditty changes the tags of MP3 and FLAC files alone.",
+          None,
+          match Unix.stat source.file with
+          | exception Unix.Unix_error _ -> None
+          | stat -> Some stat.st_size )
+    | Ok None, Some _ ->
+        (told, Some "It is a track of a CUE sheet, which names it.", None, None)
+    | Error e, _ -> (told, Some (Tag.error_to_string e), None, None)
+  in
+  let ms = milliseconds song.duration in
+  let seconds = ms / 1000 in
+  let kind =
+    match format with
+    | Some Tag.Mp3 -> "MP3"
+    | Some Flac -> "FLAC"
+    | None ->
+        String.uppercase_ascii
+          (String.concat ""
+             (String.split_on_char '.' (Filename.extension source.file)))
+  in
+  let kbps =
+    Option.bind bytes (fun bytes ->
+        if ms > 0 then Some (Printf.sprintf "%d kbit/s" (bytes * 8 / ms))
+        else None)
+  in
+  {
+    path;
+    file = source.file;
+    tags;
+    unchangeable;
+    length = Printf.sprintf "%d:%02d" (seconds / 60) (seconds mod 60);
+    sound =
+      String.concat ", "
+        (List.filter
+           (fun part -> not (String.equal part ""))
+           ([ kind ] @ Option.to_list kbps
+           @ [
+               Printf.sprintf "%g kHz" (Float.of_int song.rate /. 1000.);
+               (match song.channels with
+               | 1 -> "mono"
+               | 2 -> "stereo"
+               | n -> Printf.sprintf "%d channels" n);
+             ]));
+  }
+
+(* Its tags, to change and save, as Winamp's File info had them. *)
+let file_info (info : info) ~save ~close () =
+  let field text = R.create_signal ~equals:String.equal text in
+  let title, set_title = field info.tags.title in
+  let artist, set_artist = field info.tags.artist in
+  let album, set_album = field info.tags.album in
+  let year, set_year = field info.tags.year in
+  let track, set_track = field info.tags.track in
+  let genre, set_genre = field info.tags.genre in
+  let comment, set_comment = field info.tags.comment in
+  let problem, set_problem = field "" in
+  let edited () : Tag.t =
+    {
+      title = R.get title;
+      artist = R.get artist;
+      album = R.get album;
+      year = R.get year;
+      track = R.get track;
+      genre = R.get genre;
+      comment = R.get comment;
+    }
+  in
+  let editable = Option.is_none info.unchangeable in
+  let entry text set =
+    <Text_field enabled=editable text=(R.get text) on_change=(R.set set) />
+  in
+  let first = entry title set_title in
+  View.focus first;
+  let keep () =
+    match save (edited ()) with
+    | Ok () -> close ()
+    | Error why -> R.set set_problem why
+  in
+  let buttons =
+    if editable then
+      <Row spacing=Small>
+        <Glue />
+        <Button on_click=close>"Cancel"</Button>
+        <Button
+          default=true
+          enabled=(not (Tag.equal (edited ()) info.tags))
+          on_click=keep>
+          "Save"
+        </Button>
+      </Row>
+    else
+      <Row spacing=Small>
+        <Glue /> <Button default=true on_click=close>"Close"</Button>
+      </Row>
+  in
+  <Window
+    title=(Filename.basename info.file)
+    size=(30., 0.)
+    resizable=false
+    shortcuts=[ (Key.Escape, close) ]
+    on_close=close>
+    <Column>
+      <Column spacing=Small>
+        <Form>
+          <Form.Field label="Title:">first</Form.Field>
+          <Form.Field label="Artist:">(entry artist set_artist)</Form.Field>
+          <Form.Field label="Album:">(entry album set_album)</Form.Field>
+          <Form.Field label="Year:">
+            <Row spacing=Small>
+              (entry year set_year)
+              <Label fill=false>"Track:"</Label>
+              (entry track set_track)
+            </Row>
+          </Form.Field>
+          <Form.Field label="Genre:">(entry genre set_genre)</Form.Field>
+          <Form.Field label="Comment:">(entry comment set_comment)</Form.Field>
+          <Form.Field label="Length:"><Label>info.length</Label></Form.Field>
+          <Form.Field label="Sound:">
+            <Label truncate=true>info.sound</Label>
+          </Form.Field>
+          <Form.Field label="Folder:">
+            <Label truncate=true>(Filename.dirname info.file)</Label>
+          </Form.Field>
+        </Form>
+        <Show when_=(Option.is_some info.unchangeable)>
+          (fun () ->
+            <Paragraph>(Option.value info.unchangeable ~default:"")</Paragraph>)
+        </Show>
+        <Show when_=(not (String.equal (R.get problem) ""))>
+          (fun () -> <Paragraph>(R.get problem)</Paragraph>)
+        </Show>
+      </Column>
+      buttons
+    </Column>
+  </Window>
+
+(* Tracker's columns and queries read a song's attributes, so they say what
+   its tags do. *)
+let label file (t : Tag.t) =
+  let text value =
+    if String.equal value "" then None else Some (Haiku.Attribute.String value)
+  in
+  (* The year of a date, the number of "3/12". *)
+  let number value =
+    let rec upto i =
+      if i < String.length value && value.[i] >= '0' && value.[i] <= '9' then
+        upto (i + 1)
+      else i
+    in
+    match int_of_string_opt (String.sub value 0 (Int.min 9 (upto 0))) with
+    | Some n -> Some (Haiku.Attribute.Int32 (Int32.of_int n))
+    | None -> None
+  in
+  List.iter
+    (fun (name, value) ->
+      match
+        match value with
+        | Some value -> Haiku.Attribute.write ~name file value
+        | None -> Haiku.Attribute.remove ~name file
+      with
+      | Ok () -> ()
+      | Error e ->
+          L.warn (fun m ->
+              m "A song's attribute %s was not written: %s" name
+                (Haiku.error_to_string e)))
+    [
+      ("Audio:Title", text t.title);
+      ("Audio:Artist", text t.artist);
+      ("Audio:Album", text t.album);
+      ("Audio:Year", number t.year);
+      ("Audio:Track", number t.track);
+      ("Audio:Genre", text t.genre);
+      ("Audio:Comment", text t.comment);
+    ]
 
 (* Pictures of songs, kept so each is looked for once: an empty file is one
    that nothing has. *)
@@ -1262,35 +1471,94 @@ let player ~mono_clock =
       in
       if Option.is_some (R.get mini_at) then R.set set_mini_at None
       else if not just_dismissed then R.set set_mini_at (Some frame));
-  let info_shown, set_info_shown = R.create_signal ~equals:Bool.equal false in
-  let turn_info () =
-    if Option.is_some (R.get playing) then R.update set_info_shown not
+  let info, set_info =
+    R.create_signal
+      ~equals:(Option.equal (fun (a : info) b -> String.equal a.path b.path))
+      None
+  in
+  let info_shown = R.Derived (fun () -> Option.is_some (R.get info)) in
+  let show_info ({ path; _ } : Playlist.song) =
+    if not (Station.is_address path) then
+      let { file; part; _ } = source_of path in
+      match Sound.read ?part file with
+      | Ok song ->
+          R.set set_info None;
+          R.set set_info (Some (info_of path song));
+          Window.to_front info_shown
+      | Error e ->
+          ok_or_say (Filename.basename path) (Error (Sound.error_to_string e))
+  in
+  let song_at place = Option.bind place (Playlist.song (R.get list)) in
+  let current_song () = song_at (Playlist.current (R.get list)) in
+  let info_of_current () = Option.iter show_info (current_song ()) in
+  let info_of_selected () =
+    Option.iter show_info
+      (match Playlist.selected (R.get list) with
+      | Some _ as place -> song_at place
+      | None -> current_song ())
+  in
+  let save_tags (shown : info) tags =
+    match Tag.write shown.file tags with
+    | Error e -> Error (Tag.error_to_string e)
+    | Ok written ->
+        label shown.file tags;
+        (match Sound.read shown.file with
+        | Error (`Sound _) -> ()
+        | Ok song -> (
+            know shown.path song;
+            match R.get playing with
+            | Some ({ source; live = false; _ } : playing)
+              when String.equal source.file shown.file -> (
+                R.set set_playing (Some (playing_of shown.path song));
+                match written with
+                | In_place -> ()
+                | Sound_moved -> (
+                    let at = Sound.position (sound ()) in
+                    match open_song shown.path with
+                    | Ok _ -> (
+                        Sound.seek (sound ()) at;
+                        match R.get status with
+                        | Face.Playing -> Sound.play (sound ())
+                        | Stopped | Paused -> ())
+                    | Error e ->
+                        ok_or_say
+                          (Filename.basename shown.path)
+                          (Error (Sound.error_to_string e))))
+            | Some _ | None -> ()));
+        Ok ()
   in
   let music_menu page =
     <Menu title="Ditty">
       <Menu.Item on_click=ask>"Open…"</Menu.Item>
       <Menu.Item on_click=find>"Find a song…"</Menu.Item>
       <Menu.Item on_click=find_station>"Internet radio…"</Menu.Item>
-      <Menu.Item on_click=turn_info enabled=(Option.is_some (R.get playing))>
-        "Song information"
+      <Menu.Item
+        on_click=info_of_current
+        enabled=(match current_song () with
+                | Some { path; _ } -> not (Station.is_address path)
+                | None -> false)>
+        "File info…"
       </Menu.Item>
-      <Menu.Item on_click=(fun () -> R.update set_stopping not)>
-        (if R.get stopping then "Play on after this song"
-         else "Stop after this song")
+      <Menu.Item
+        on_click=(fun () -> R.update set_stopping not) checked=(R.get stopping)>
+        "Stop after this song"
       </Menu.Item>
       <Menu.Item
         on_click=(fun () ->
                    set_repeat
-                     (match repeat () with One -> Once | Once | All -> One))>
-        (match repeat () with
-        | One -> "Stop repeating"
-        | Once | All -> "Repeat this song")
+                     (match repeat () with One -> Once | Once | All -> One))
+        checked=(match repeat () with One -> true | Once | All -> false)>
+        "Repeat this song"
       </Menu.Item>
       <Menu.Separator />
       <Menu.Item on_click=(open_looks page)>"Skins and visuals"</Menu.Item>
-      <Menu.Item on_click=turn_double>"Double size"</Menu.Item>
+      <Menu.Item on_click=turn_double checked=(R.get double)>
+        "Double size"
+      </Menu.Item>
       <Menu.Separator />
-      <Menu.Item on_click=turn_visualiser>"Visualiser"</Menu.Item>
+      <Menu.Item on_click=turn_visualiser checked=(R.get visualiser_shown)>
+        "Visualiser"
+      </Menu.Item>
     </Menu>
   in
   let menu_place = Face.place Menu and minimize_place = Face.place Minimize in
@@ -1547,6 +1815,7 @@ let player ~mono_clock =
     let sort f = Playlist.sort (fun song -> String.lowercase_ascii (f song)) in
     ask
       [
+        [ ("File info…", info_of_selected) ];
         [
           change "Sort by title" (sort (fun song -> song.title));
           change "Sort by file name"
@@ -1637,19 +1906,13 @@ let player ~mono_clock =
     | Scrolled, _ -> R.set set_first (Int.max 0 (first_shown () + (3 * y)))
   in
   App.on_quit quit;
-  let info_shortcuts =
-    [
-      (Key.Escape, fun () -> R.set set_info_shown false);
-      (Command (Char 'i'), turn_info);
-    ]
-  in
   let closed turn () = if not !quitting then turn () in
   let shortcuts =
     [
       (Key.Command Up, fun () -> change_selected (Playlist.move_selected (-1)));
       (Command Down, fun () -> change_selected (Playlist.move_selected 1));
       (Command (Char 'a'), fun () -> R.update set_list Playlist.select_all);
-      (Command (Char 'i'), turn_info);
+      (Command (Char 'i'), info_of_current);
     ]
   in
   let main_menus = menus () in
@@ -2213,60 +2476,13 @@ let player ~mono_clock =
           on_pointer=on_list
         />
       </Skin_window>);
-  let info () =
-    let of_playing f () = Option.fold (R.get playing) ~none:"" ~some:f in
-    let of_song f = of_playing (fun { song; _ } -> f song) in
-    let title = of_playing (fun { known; _ } -> known.title) in
-    let artist = of_song (fun song -> Option.value song.artist ~default:"") in
-    let length =
-      of_playing (fun { song; live; _ } ->
-          if live then ""
-          else
-            let seconds = milliseconds song.duration / 1000 in
-            Printf.sprintf "%d:%02d" (seconds / 60) (seconds mod 60))
-    in
-    let sound =
-      of_playing (fun { song; kbps; _ } ->
-          String.concat ", "
-            (Option.to_list (Option.map (Printf.sprintf "%d kbit/s") kbps)
-            @ [
-                Printf.sprintf "%g kHz" (Float.of_int song.rate /. 1000.);
-                (if song.channels > 1 then "stereo" else "mono");
-              ]))
-    in
-    let of_file f =
-      of_playing (fun { source; live; _ } -> if live then "" else f source.file)
-    in
-    let file = of_file Filename.basename
-    and folder = of_file Filename.dirname in
-    let album_if wanted =
-      of_playing (fun { song; live; _ } ->
-          if Bool.equal live wanted then Option.value song.album ~default:""
-          else "")
-    in
-    let album = album_if false and station = album_if true in
-    let address =
-      of_playing (fun { source; live; _ } -> if live then source.file else "")
-    in
-    <Window
-      title="Song information"
-      resizable=false
-      on_close=(fun () -> R.set set_info_shown false)
-      shortcuts=info_shortcuts>
-      <Details>
-        <Details.Item name="Title">(title ())</Details.Item>
-        <Details.Item name="Artist">(artist ())</Details.Item>
-        <Details.Item name="Album">(album ())</Details.Item>
-        <Details.Item name="Station">(station ())</Details.Item>
-        <Details.Item name="Length">(length ())</Details.Item>
-        <Details.Item name="Sound">(sound ())</Details.Item>
-        <Details.Item name="File">(file ())</Details.Item>
-        <Details.Item name="Folder">(folder ())</Details.Item>
-        <Details.Item name="Address">(address ())</Details.Item>
-      </Details>
-    </Window>
-  in
-  Window.while_ info_shown info
+  Window.while_ info_shown (fun () ->
+      Option.iter
+        (fun shown ->
+          file_info shown ~save:(save_tags shown)
+            ~close:(fun () -> R.set set_info None)
+            ())
+        (R.untrack (fun () -> R.get info)))
 
 let () =
   Log.setup ();
