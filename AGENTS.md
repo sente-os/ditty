@@ -28,7 +28,7 @@ stations/    the window radio stations are found in
 bin/         the program; stills.ml draws the visuals' pictures
 test/        tests
 package/     its package's build, icons and Deskbar item, in C++;
-             sente-os/packages builds it on Haiku
+             sente-os/packages builds it, on Linux
 visuals.zip  the visuals; visuals_pictures.zip, their pictures
 ```
 
