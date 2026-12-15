@@ -24,6 +24,7 @@ visualiser/  MilkDrop's presets: their language and what it draws
 views/       the shelf of covers skins and visuals are on
 results/     what a search found, under its words
 looks/       the window skins and visuals are chosen in
+stations/    the window radio stations are found in
 bin/         the program; stills.ml draws the visuals' pictures
 test/        tests
 package/     its package's build, icons and Deskbar item, in C++;
@@ -45,8 +46,8 @@ visuals.zip  the visuals; visuals_pictures.zip, their pictures
   out.
 - It was AirAMP, and Music before: `player/former_name.ml` takes over what
   those kept, and a song's levels stay in its attribute `Music:Equalizer`.
-- The small player and the window skins are chosen in follow Haiku's Human
-  Interface Guidelines, through guitype's components.
+- The small player and the windows skins and stations are chosen in follow
+  Haiku's Human Interface Guidelines, through guitype's components.
 
 ## Releasing
 

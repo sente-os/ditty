@@ -566,6 +566,13 @@ let fetch web ~url path =
   | Ok Not_found -> Error "The server has no such file."
   | Error (`Download _ as e) -> Error (Guitype_web.error_to_string e)
 
+(* Many a station's is at a server long gone. *)
+let fetch_logo web ~url path =
+  match Guitype_web.download web ~timeout:Mtime.Span.(10 * s) ~url path with
+  | Ok Fetched -> Ok ()
+  | Ok Not_found -> Error "There is none."
+  | Error (`Download _ as e) -> Error (Guitype_web.error_to_string e)
+
 (* What is at a URL. *)
 let fetched web url =
   match Filename.temp_file "ditty" ".answer" with
@@ -752,6 +759,9 @@ let player ~net ~web ~mono_clock =
   in
   (* A station is reached unless something else is started meanwhile. *)
   let started = ref 0 and tuned = ref None and leave_off = ref (fun () -> ()) in
+  let reached, set_reached =
+    R.create_signal ~equals:(Option.equal String.equal) None
+  in
   let tune ({ path = url; title = name; _ } : Playlist.song) =
     let left, resolve = Eio.Promise.create () in
     (leave_off := fun () -> ignore (Eio.Promise.try_resolve resolve () : bool));
@@ -761,6 +771,7 @@ let player ~net ~web ~mono_clock =
     R.set set_status Face.Stopped;
     incr saying;
     R.set set_said (Some ("Connecting to " ^ name));
+    R.set set_reached (Some url);
     let outcome =
       Eio.Fiber.first
         (fun () ->
@@ -771,6 +782,7 @@ let player ~net ~web ~mono_clock =
     in
     if mine = !started then (
       R.set set_said None;
+      R.set set_reached None;
       match outcome with
       | None -> ()
       | Some (Ok (station : Sound.station)) ->
@@ -792,7 +804,8 @@ let player ~net ~web ~mono_clock =
   let give_up () =
     incr started;
     !leave_off ();
-    R.set set_said None
+    R.set set_said None;
+    R.set set_reached None
   in
   let start index =
     Option.iter
@@ -1255,8 +1268,16 @@ let player ~net ~web ~mono_clock =
   in
   let finding, set_finding = R.create_signal ~equals:Bool.equal false in
   let find () = R.set set_finding true in
-  let seeking, set_seeking = R.create_signal ~equals:Bool.equal false in
-  let find_station () = R.set set_seeking true in
+  let stations_shown, set_stations_shown =
+    R.create_signal ~equals:Bool.equal false
+  in
+  let open_stations () =
+    (* Closed first, so it opens in front. *)
+    if R.get stations_shown then (
+      R.set set_stations_shown false;
+      Eio.Fiber.yield ());
+    R.set set_stations_shown true
+  in
   let on_key : Key.t -> unit = function
     | Char 'z' -> act Previous
     | Char 'x' -> act Play
@@ -1269,7 +1290,7 @@ let player ~net ~web ~mono_clock =
     | Delete -> remove ()
     | Enter -> Option.iter start (Playlist.selected (R.get list))
     | Char 'j' -> find ()
-    | Char 'i' -> find_station ()
+    | Char 'i' -> open_stations ()
     | Left -> seek_by (-1)
     | Right -> seek_by 1
     | Up -> change_selected (Playlist.move_selection (-1))
@@ -1532,7 +1553,7 @@ let player ~net ~web ~mono_clock =
     <Menu title="Ditty">
       <Menu.Item on_click=ask>"Open…"</Menu.Item>
       <Menu.Item on_click=find>"Find a song…"</Menu.Item>
-      <Menu.Item on_click=find_station>"Internet radio…"</Menu.Item>
+      <Menu.Item on_click=open_stations>"Internet radio"</Menu.Item>
       <Menu.Item
         on_click=info_of_current
         enabled=(match current_song () with
@@ -2117,104 +2138,87 @@ let player ~net ~web ~mono_clock =
       />
     </Frame>
   </Palette>;
-  let asked, set_asked = R.create_signal ~equals:String.equal "" in
-  let answer, set_answer = R.create_signal `Asking in
-  let station_chosen, choose_station =
-    R.create_signal ~equals:(Option.equal String.equal) None
-  in
-  let ask_radio words =
-    match Station.address words with
-    | Some url ->
-        `Found
-          [
-            {
-              Station.url;
-              name = Station.address_name url;
-              detail = "Play this address";
-            };
-          ]
-    | None -> (
-        let answers =
-          Eio.Fiber.List.map
-            (fun url ->
-              Result.bind (fetched web url) (fun text ->
-                  Result.map_error Station.error_to_string
-                    (Station.of_answer text)))
-            (Station.search words)
-        in
-        match (List.filter_map Result.to_option answers, answers) with
-        | [], _ :: _ -> `Failed
-        | found, _ -> `Found (Station.merged found))
-  in
-  (* Typing stops for so long before it is asked. *)
-  let pause_typing = Mtime.Span.(400 * ms) in
-  R.create_effect (fun () ->
-      let words = String.trim (R.get asked) in
-      if R.get seeking then (
-        R.set set_answer `Asking;
-        App.fork (fun () ->
-            if not (String.equal words "") then
-              Eio.Time.Mono.sleep_span mono_clock pause_typing;
-            R.set set_answer (ask_radio words))));
-  let stations () =
-    match R.get answer with
-    | `Found stations -> stations
-    | `Asking | `Failed -> []
-  in
-  let best_station =
-    R.create_memo (fun () ->
-        let found = List.map (fun (s : Station.t) -> s.url) (stations ()) in
-        match R.get station_chosen with
-        | Some url when List.exists (String.equal url) found -> Some url
-        | Some _ | None -> List.nth_opt found 0)
-  in
-  let station_result ({ name; url; detail } : Station.t) : _ Results.item =
-    { icon = File Sys.executable_name; name; detail; group = ""; value = url }
-  in
-  let play_station url =
-    let found =
-      List.find_opt
-        (fun (s : Station.t) -> String.equal s.url url)
-        (stations ())
+  let station_list name =
+    let file = Filename.concat (Files.folder Settings) name in
+    let stations, set_stations =
+      R.create_signal (Station.of_file (Option.value (read file) ~default:""))
     in
-    R.set set_seeking false;
-    R.update set_list (fun list ->
-        let list =
-          if Option.is_some (Playlist.place_of url list) then list
-          else Playlist.add [ url ] list
-        in
-        Option.fold found ~none:list ~some:(fun (s : Station.t) ->
-            Playlist.called s.name ~path:url list));
+    ( stations,
+      fun f ->
+        R.update set_stations f;
+        write_or_say file (Station.to_file (R.get stations)) )
+  in
+  let favorites, change_favorites = station_list "Ditty favorite stations" in
+  let recent, change_recent = station_list "Ditty recent stations" in
+  let star station =
+    change_favorites (fun stations ->
+        if Station.is_among stations station then
+          Station.without station stations
+        else stations @ [ station ])
+  in
+  (* The one last played from the window, which the next takes the place of:
+     going through stations leaves one in the playlist, not each. *)
+  let tried = ref None in
+  let play_station ({ name; url; _ } as station : Station.t) =
+    let is_there url = Option.is_some (Playlist.place_of url (R.get list)) in
+    if not (is_there url) then (
+      give_up ();
+      R.update set_list (fun list ->
+          Playlist.add [ url ]
+            (Playlist.filter
+               (fun (song : Playlist.song) ->
+                 not (Option.equal String.equal !tried (Some song.path)))
+               list));
+      tried := Some url);
+    R.update set_list (Playlist.called name ~path:url);
+    change_recent (Station.heard station);
     Option.iter
       (fun place ->
         change_selected (Playlist.select place);
         start place)
       (Playlist.place_of url (R.get list))
   in
-  <Palette
-    margin=No_spacing
-    shown=(R.get seeking)
-    on_dismiss=(fun () -> R.set set_seeking false)>
-    <Frame width=(Exactly 44.)>
-      <Results
-        icon=(Icon.File Sys.executable_name)
-        hint="Find a radio station"
-        query=(R.get asked)
-        on_query=(fun text ->
-                   R.set set_asked text;
-                   R.set choose_station None)
-        items=(List.map station_result (stations ()))
-        selected=(fun url ->
-                   Option.equal String.equal (R.get best_station) (Some url))
-        on_select=(fun url -> R.set choose_station (Some url))
-        on_open=play_station
-        empty=(match R.get answer with
-              | `Asking -> "Asking Radio Browser…"
-              | `Failed -> "Radio Browser cannot be reached"
-              | `Found _ -> "No such station")
-      />
-    </Frame>
-  </Palette>;
+  let station_playing () =
+    match (R.get reached, R.get playing) with
+    | (Some _ as url), _ -> url
+    | None, Some { live = true; source; _ } -> Some source.file
+    | None, (Some _ | None) -> None
+  in
+  let station_says () =
+    match (R.get reached, R.get playing) with
+    | Some _, _ -> "Connecting…"
+    | None, Some { live = true; song = { artist = Some artist; title; _ }; _ }
+      ->
+        artist ^ " - " ^ Option.value title ~default:""
+    | ( None,
+        Some
+          {
+            live = true;
+            song = { artist = None; title = Some title; album; _ };
+            _;
+          } )
+      when not (Option.equal String.equal album (Some title)) ->
+        title
+    | None, (Some _ | None) -> ""
+  in
+  let stations_window () =
+    let cache =
+      List.fold_left Filename.concat (Files.folder Cache) [ "Ditty"; "Logos" ]
+    in
+    make_folder cache;
+    Stations.window ~mono_clock ~fetch:(fetch_logo web) ~ask:(fetched web)
+      ~cache
+      {
+        favorites;
+        star;
+        recent;
+        playing = R.Derived station_playing;
+        says = R.Derived station_says;
+        play = play_station;
+        stop;
+      } ~on_close:(fun () -> R.set set_stations_shown false)
+  in
+  Window.while_ stations_shown stations_window;
   let visualiser () =
     let show = styles_in_turn () in
     let seen, set_seen = R.create_signal None in

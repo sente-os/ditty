@@ -39,3 +39,12 @@
  (name test_radio)
  (modules test_radio)
  (libraries radio guitype guitype-web eio eio_main alcotest))
+
+; The window stations are found in, on a screen that is text.
+
+(test
+ (name test_stations)
+ (modules test_stations)
+ (libraries stations player guitype alcotest eio eio_main)
+ (preprocess
+  (pps ppx_guitype)))

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Internet radio, I, is a window to look through: stations by genre and by
+  country, the most listened to first, with their logos, those you starred
+  and those you last heard. It stays open as you go from one to another, and
+  still finds one by name or plays an address you paste.
 - A search of skins or visuals that finds nothing says so in the middle of
   the page, as Bento and Games do.
 - File info…, Alt+I, shows a song's tags and sound, and changes the tags of

@@ -1,0 +1,333 @@
+open Guitype
+module R = Reactive
+module Station = Player.Station
+
+type radio = {
+  favorites : Station.t list R.accessor;
+  star : Station.t -> unit;
+  recent : Station.t list R.accessor;
+  playing : string option R.accessor;
+  says : string R.accessor;
+  play : Station.t -> unit;
+  stop : unit -> unit;
+}
+
+(* What the sidebar chooses among. *)
+type place = Favorites | Recent | All of Station.question
+
+let same_question (a : Station.question) (b : Station.question) =
+  match (a, b) with
+  | Popular, Popular -> true
+  | Genre a, Genre b | Country a, Country b | Words a, Words b ->
+      String.equal a b
+  | (Popular | Genre _ | Country _ | Words _), _ -> false
+
+let same_place a b =
+  match (a, b) with
+  | Favorites, Favorites | Recent, Recent -> true
+  | All a, All b -> same_question a b
+  | (Favorites | Recent | All _), _ -> false
+
+(* Typing stops for so long before Radio Browser is asked. *)
+let pause = Mtime.Span.(400 * ms)
+
+(* Of logos, at once: some of their servers are long gone. *)
+let fetches = 8
+
+let logo_file cache url =
+  Filename.concat cache (Digest.to_hex (Digest.string url))
+
+let read path =
+  match In_channel.with_open_bin path In_channel.input_all with
+  | data -> Some data
+  | exception Sys_error _ -> None
+
+(* The logos of the stations on the screen, those asked for last first. One that
+   cannot be had or read is an empty file, or nothing until the next run. *)
+let logos ~fetch ~cache =
+  let fetched, set_fetched = R.create_signal ~equals:Int.equal 0 in
+  let asked = Hashtbl.create 256 in
+  let wanted = Stack.create () in
+  let more = Eio.Condition.create () in
+  let get url =
+    let file = logo_file cache url in
+    (* Under another name until it is known to be safe to read. *)
+    let fresh = file ^ ".new" in
+    match fetch ~url fresh with
+    | Error (_ : string) -> ()
+    | Ok () -> (
+        match
+          (match read fresh with
+          | Some picture when Player.Png.sound picture -> ()
+          | Some _ | None -> Out_channel.with_open_bin fresh ignore);
+          Sys.rename fresh file
+        with
+        | () -> R.update set_fetched succ
+        | exception Sys_error _ -> ())
+  in
+  let rec work () =
+    (match Stack.pop_opt wanted with
+    | Some url -> get url
+    | None -> Eio.Condition.await_no_mutex more);
+    work ()
+  in
+  List.iter (fun () -> App.fork work) (List.init fetches ignore);
+  fun ({ logo; _ } : Station.t) ->
+    ignore (R.get fetched : int);
+    Option.bind logo (fun url ->
+        let file = logo_file cache url in
+        match In_channel.with_open_bin file In_channel.length with
+        | 0L -> None
+        | _ -> Some file
+        | exception Sys_error _ ->
+            if not (Hashtbl.mem asked url) then (
+              Hashtbl.replace asked url ();
+              Stack.push url wanted;
+              Eio.Condition.broadcast more);
+            None)
+
+(* How Radio Browser's answer is getting on. *)
+type asking = Asking | More | Whole | Failed
+
+let window ~mono_clock ~fetch ~ask ~cache radio ~on_close =
+  let place, set_place =
+    R.create_signal ~equals:same_place
+      (match R.untrack (fun () -> R.get radio.favorites) with
+      | [] -> All Popular
+      | _ :: _ -> Favorites)
+  in
+  let words, set_words = R.create_signal ~equals:String.equal "" in
+  let typed () = String.trim (R.get words) in
+  let address () = Station.address (R.get words) in
+  let question =
+    R.create_memo ~equals:(Option.equal same_question) (fun () ->
+        match (address (), typed (), R.get place) with
+        | Some _, _, _ -> None
+        | None, "", All question -> Some question
+        | None, "", (Favorites | Recent) -> None
+        | None, words, _ -> Some (Station.Words words))
+  in
+  let found, set_found = R.create_signal [] in
+  let state, set_state = R.create_signal Asking in
+  (* Set when the next page, or the one that failed, is wanted. *)
+  let wanted = Eio.Stream.create 1 in
+  let want () = if Eio.Stream.is_empty wanted then Eio.Stream.add wanted () in
+  (* Of several answers, those that came will do. *)
+  let get question page =
+    let answers =
+      Eio.Fiber.List.map
+        (fun url ->
+          Result.bind (ask url) (fun text ->
+              Result.map_error Station.error_to_string (Station.of_answer text)))
+        (Station.ask question ~page)
+    in
+    match List.filter_map Result.to_option answers with
+    | [] -> None
+    | answers ->
+        Some
+          {
+            Station.stations =
+              Station.merged
+                (List.map (fun (a : Station.answer) -> a.stations) answers);
+            last = List.for_all (fun (a : Station.answer) -> a.last) answers;
+          }
+  in
+  let browse question =
+    let rec from page =
+      R.set set_state Asking;
+      match get question page with
+      | None ->
+          R.set set_state Failed;
+          Eio.Stream.take wanted;
+          from page
+      | Some answer ->
+          R.batch (fun () ->
+              R.set set_state (if answer.last then Whole else More);
+              R.update set_found (fun before ->
+                  Station.merged [ before; answer.stations ]));
+          if not answer.last then (
+            Eio.Stream.take wanted;
+            from (page + 1))
+    in
+    from 0
+  in
+  R.create_effect (fun () ->
+      let question = R.get question in
+      R.batch (fun () ->
+          R.set set_found [];
+          R.set set_state Asking);
+      ignore (Eio.Stream.take_nonblocking wanted : unit option);
+      Option.iter
+        (fun question ->
+          App.fork (fun () ->
+              (match question with
+              | Station.Words _ -> Eio.Time.Mono.sleep_span mono_clock pause
+              | Popular | Genre _ | Country _ -> ());
+              browse question))
+        question);
+  let shown =
+    R.create_memo (fun () ->
+        match (address (), R.get question, R.get place) with
+        | Some url, _, _ ->
+            [
+              {
+                Station.name = Station.address_name url;
+                url;
+                detail = "Play this address";
+                logo = None;
+              };
+            ]
+        | None, Some _, _ -> R.get found
+        | None, None, Favorites -> R.get radio.favorites
+        | None, None, (Recent | All _) -> R.get radio.recent)
+  in
+  let selected, set_selected = R.create_signal None in
+  let playing () =
+    Option.bind (R.get radio.playing) (fun url ->
+        List.find_opt
+          (fun (s : Station.t) -> String.equal s.url url)
+          (R.get shown @ R.get radio.recent))
+  in
+  let favorite () = Station.is_among (R.get radio.favorites) in
+  let detail () =
+    let playing = R.get radio.playing and says = R.get radio.says in
+    fun ({ url; detail; _ } : Station.t) ->
+      if
+        Option.equal String.equal playing (Some url)
+        && not (String.equal says "")
+      then says
+      else detail
+  in
+  let toggle () =
+    match (R.get radio.playing, R.get selected) with
+    | Some _, _ -> radio.stop ()
+    | None, Some station -> radio.play station
+    | None, None -> ()
+  in
+  let on_end () =
+    match (R.get question, R.get state) with
+    | Some _, More -> want ()
+    | Some _, (Asking | Whole | Failed) | None, _ -> ()
+  in
+  let rows =
+    Rows.make ~stations:shown ~selected ~playing:(Derived playing)
+      ~favorite:(Derived favorite) ~detail:(Derived detail)
+      ~logo:(logos ~fetch ~cache)
+      ~on_select:(fun station -> R.set set_selected (Some station))
+      ~on_play:radio.play ~on_star:radio.star ~on_space:toggle ~on_end ()
+  in
+  let failed () =
+    match (R.get question, R.get state) with
+    | Some _, Failed -> true
+    | Some _, (Asking | More | Whole) | None, _ -> false
+  in
+  let nothing () =
+    match (R.get question, R.get state, R.get place) with
+    | Some _, Asking, _ -> ("Internet radio", "Asking Radio Browser…")
+    | Some _, Failed, _ ->
+        ("Internet radio", "Its stations come from the Internet.")
+    | Some _, (More | Whole), _ ->
+        ("Nothing found", "No station has that in its name, genre or country.")
+    | None, _, Favorites ->
+        ("No favorites yet", "A station's star makes it a favorite.")
+    | None, _, (Recent | All _) ->
+        ("Nothing yet", "The stations you listen to are kept here.")
+  in
+  let is_empty =
+    R.create_memo ~equals:Bool.equal (fun () -> List.is_empty (R.get shown))
+  in
+  let counts, set_counts = R.create_signal [] in
+  App.fork (fun () ->
+      Eio.Fiber.List.iter
+        (fun url ->
+          match ask url with
+          | Ok text -> R.update set_counts (List.append (Station.counts text))
+          (* The names alone will do. *)
+          | Error (_ : string) -> ())
+        Station.count_urls);
+  let lines () =
+    let counts = R.get counts in
+    let counted name = function
+      | None | Some 0 -> name
+      | Some count -> Printf.sprintf "%s (%d)" name count
+    in
+    let many key = List.assoc_opt key counts in
+    let own stations = Some (List.length (R.get stations)) in
+    let entry icon text value =
+      Sidebar.Entry { icon = Icon.Type icon; text; value }
+    in
+    let folder = "application/x-vnd.be-directory" in
+    [
+      Sidebar.Heading "Stations";
+      entry "application/x-vnd.be-bookmark"
+        (counted "Favorites" (own radio.favorites))
+        Favorites;
+      entry "audio" (counted "Recent" (own radio.recent)) Recent;
+      entry "audio" "Popular" (All Popular);
+      Heading "Genres";
+    ]
+    @ List.map
+        (fun (name, tag) ->
+          entry folder (counted name (many tag)) (All (Genre tag)))
+        Station.genres
+    @ [ Sidebar.Heading "Countries" ]
+    @ List.map
+        (fun (name, code) ->
+          entry folder (counted name (many code)) (All (Country code)))
+        Station.countries
+  in
+  let search =
+    <Search_field
+      hint="Search, or paste an address"
+      text=(R.get words)
+      on_change=(R.set set_words)
+    />
+  in
+  let shortcuts =
+    [
+      (Key.Escape, fun () -> R.set set_words "");
+      (Command (Char 'f'), fun () -> View.focus search);
+    ]
+  in
+  let size = (58., 40.) in
+  <Window title="Internet radio" size margin=No_spacing shortcuts on_close>
+    <Row spacing=No_spacing>
+      <Frame width=(Exactly 17.5)>
+        <Sidebar
+          lines=(lines ())
+          selected=(fun value ->
+                     String.equal (typed ()) ""
+                     && same_place value (R.get place))
+          on_select=(fun place ->
+                      R.batch (fun () ->
+                          R.set set_words "";
+                          R.set set_place place))
+        />
+      </Frame>
+      <Separator />
+      <Column spacing=No_spacing>
+        <Column margin=Small>search</Column>
+        <Separator />
+        <Pages shown=(if R.get is_empty then 1 else 0)>
+          <Scroll document=true margin=No_spacing border=false>rows</Scroll>
+          <Empty document=true title=(fst (nothing ())) hint=(snd (nothing ()))
+          />
+        </Pages>
+        <Show when_=(failed ())>
+          (fun () ->
+            <Column spacing=No_spacing>
+              <Separator />
+              <Column margin=Window_spacing>
+                <Row>
+                  <Label truncate=true fill=true>
+                    "Radio Browser cannot be reached."
+                  </Label>
+                  <Button on_click=want>"Try again"</Button>
+                </Row>
+              </Column>
+            </Column>)
+        </Show>
+      </Column>
+    </Row>
+  </Window>;
+  View.focus search
