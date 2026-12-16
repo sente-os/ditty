@@ -2503,7 +2503,7 @@ let () =
   let about =
     {
       App.name = "Ditty";
-      version = "0.1.0";
+      version = "0.2.0";
       description = "Plays your songs, in any of Winamp 2's skins.";
       maker = "Sente";
       since = 2026;
