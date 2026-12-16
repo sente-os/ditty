@@ -29,6 +29,10 @@ let seen_height = 300.
 (* How many pixels a side it draws in the small player. *)
 let mini_seen = 160
 let black = Drawing.Rgb Color.black
+
+(* The program's file, whose icon it wears: Deskbar starts it by a link in its
+   menu, which has none. *)
+let program = Unix.realpath Sys.executable_name
 let greeting = "Ditty: drop a song here"
 
 (* Two presses this near are a double click. *)
@@ -2102,7 +2106,7 @@ let player ~net ~web ~mono_clock =
   in
   let result (place, (song : Playlist.song)) : _ Results.item =
     let icon : Icon.source =
-      if Station.is_address song.path then File Sys.executable_name
+      if Station.is_address song.path then File program
       else File (source_of song.path).file
     in
     {
@@ -2124,7 +2128,7 @@ let player ~net ~web ~mono_clock =
     on_dismiss=(fun () -> R.set set_finding false)>
     <Frame width=(Exactly 44.)>
       <Results
-        icon=(Icon.File Sys.executable_name)
+        icon=(Icon.File program)
         hint="Find a song in the playlist"
         query=(R.get words)
         on_query=(fun text ->

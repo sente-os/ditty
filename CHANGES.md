@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Covers are sharp on a screen at 200%.
+- Ditty's icon beside a station is its own when it is started from Deskbar's
+  menu too.
 - A new icon, drawn to Haiku's guidelines: it stands on the same floor as the
   system's own.
 - Internet radio, I, is a window to look through: stations by genre and by
