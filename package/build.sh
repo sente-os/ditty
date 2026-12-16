@@ -23,4 +23,4 @@ mkdir -p "$STAGE$PREFIX/data/Ditty/Visuals"
 unzip -q visuals_pictures.zip -d "$STAGE$PREFIX/data/Ditty/Visuals"
 
 deskbar_menu Ditty
-create_package lib:libgmp
+create_package
