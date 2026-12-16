@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A new icon, drawn to Haiku's guidelines: it stands on the same floor as the
+  system's own.
 - Internet radio, I, is a window to look through: stations by genre and by
   country, the most listened to first, with their logos, those you starred
   and those you last heard. It stays open as you go from one to another, and
