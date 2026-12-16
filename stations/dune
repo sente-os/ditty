@@ -1,0 +1,5 @@
+(library
+ (name stations)
+ (libraries guitype player eio mtime)
+ (preprocess
+  (pps ppx_guitype)))

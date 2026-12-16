@@ -492,16 +492,11 @@ let playlist () =
   s
 
 let colors : Skin.colors =
-  let rgb packed =
-    Guitype.Color.rgb ~red:(packed lsr 16)
-      ~green:((packed lsr 8) land 0xff)
-      ~blue:(packed land 0xff)
-  in
   {
-    normal = rgb lit;
-    current = rgb 0xffffff;
-    background = rgb well;
-    selected = rgb 0x2f4a63;
+    normal = Guitype.Color.of_hex lit;
+    current = Guitype.Color.white;
+    background = Guitype.Color.of_hex well;
+    selected = Guitype.Color.of_hex 0x2f4a63;
   }
 
 let position () =
@@ -534,11 +529,6 @@ let skin =
   let text = drawn (text ()) in
   let equalizer_strip = drawn (equalizer_strip ()) in
   let equalizer = drawn (equalizer ()) and playlist = drawn (playlist ()) in
-  let rgb packed =
-    Guitype.Color.rgb ~red:(packed lsr 16)
-      ~green:((packed lsr 8) land 0xff)
-      ~blue:(packed land 0xff)
-  in
   (* A bar pales towards its top. *)
   let bar =
     List.init 16 (fun row ->
@@ -547,12 +537,13 @@ let skin =
           let high = (lit lsr shift) land 0xff in
           (low + ((high - low) * (15 - row) / 15)) lsl shift
         in
-        rgb (mix 16 lor mix 8 lor mix 0))
+        Guitype.Color.of_hex (mix 16 lor mix 8 lor mix 0))
   in
   let visual =
-    [ rgb well; rgb 0x1b242d ]
+    [ Guitype.Color.of_hex well; Guitype.Color.of_hex 0x1b242d ]
     @ bar
-    @ List.map rgb [ lit; 0x6ccfb2; 0x5abaa0; 0x4aa08a; 0x3d8675; face ]
+    @ List.map Guitype.Color.of_hex
+        [ lit; 0x6ccfb2; 0x5abaa0; 0x4aa08a; 0x3d8675; face ]
   in
   Skin.make ~visual colors (function
     | Main -> main

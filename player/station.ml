@@ -1,4 +1,4 @@
-type t = { name : string; url : string; detail : string }
+type t = { name : string; url : string; detail : string; logo : string option }
 type error = [ `Station of [ `Unreadable ] ]
 
 let error_to_string : error -> string = function
@@ -52,20 +52,142 @@ let address_in text =
           | Some _ | None -> None))
     (String.split_on_char '\n' text)
 
-let limit = 40
+let genres =
+  [
+    ("Pop", "pop");
+    ("Rock", "rock");
+    ("Classic rock", "classic rock");
+    ("Alternative", "alternative");
+    ("Indie", "indie");
+    ("Metal", "metal");
+    ("Punk", "punk");
+    ("Electronic", "electronic");
+    ("Dance", "dance");
+    ("House", "house");
+    ("Techno", "techno");
+    ("Trance", "trance");
+    ("Hip hop", "hip hop");
+    ("R&B", "r&b");
+    ("Soul", "soul");
+    ("Funk", "funk");
+    ("Reggae", "reggae");
+    ("Latin", "latin");
+    ("Jazz", "jazz");
+    ("Blues", "blues");
+    ("Classical", "classical");
+    ("Country", "country");
+    ("Folk", "folk");
+    ("Ambient", "ambient");
+    ("Chillout", "chillout");
+    ("Lounge", "lounge");
+    ("60s", "60s");
+    ("70s", "70s");
+    ("80s", "80s");
+    ("90s", "90s");
+    ("Oldies", "oldies");
+    ("Christmas", "christmas");
+    ("News", "news");
+    ("Talk", "talk");
+    ("Sports", "sports");
+    ("Christian", "christian");
+  ]
 
-let search words =
-  let ask by =
+(* Those of a hundred stations or more, as they are called every day, which
+   Radio Browser's names are not. *)
+let countries =
+  [
+    ("Albania", "AL");
+    ("Argentina", "AR");
+    ("Australia", "AU");
+    ("Austria", "AT");
+    ("Belgium", "BE");
+    ("Bolivia", "BO");
+    ("Bosnia and Herzegovina", "BA");
+    ("Brazil", "BR");
+    ("Bulgaria", "BG");
+    ("Canada", "CA");
+    ("Chile", "CL");
+    ("China", "CN");
+    ("Colombia", "CO");
+    ("Croatia", "HR");
+    ("Czechia", "CZ");
+    ("Denmark", "DK");
+    ("Dominican Republic", "DO");
+    ("Ecuador", "EC");
+    ("Estonia", "EE");
+    ("Finland", "FI");
+    ("France", "FR");
+    ("Germany", "DE");
+    ("Ghana", "GH");
+    ("Greece", "GR");
+    ("Honduras", "HN");
+    ("Hungary", "HU");
+    ("India", "IN");
+    ("Indonesia", "ID");
+    ("Ireland", "IE");
+    ("Israel", "IL");
+    ("Italy", "IT");
+    ("Japan", "JP");
+    ("Kenya", "KE");
+    ("Kuwait", "KW");
+    ("Latvia", "LV");
+    ("Lebanon", "LB");
+    ("Lithuania", "LT");
+    ("Mexico", "MX");
+    ("Moldova", "MD");
+    ("Nepal", "NP");
+    ("Netherlands", "NL");
+    ("New Zealand", "NZ");
+    ("Nigeria", "NG");
+    ("Norway", "NO");
+    ("Paraguay", "PY");
+    ("Peru", "PE");
+    ("Philippines", "PH");
+    ("Poland", "PL");
+    ("Portugal", "PT");
+    ("Romania", "RO");
+    ("Russia", "RU");
+    ("Serbia", "RS");
+    ("Slovakia", "SK");
+    ("Slovenia", "SI");
+    ("South Africa", "ZA");
+    ("Spain", "ES");
+    ("Sweden", "SE");
+    ("Switzerland", "CH");
+    ("Taiwan", "TW");
+    ("Thailand", "TH");
+    ("Türkiye", "TR");
+    ("Uganda", "UG");
+    ("Ukraine", "UA");
+    ("United Arab Emirates", "AE");
+    ("United Kingdom", "GB");
+    ("United States", "US");
+    ("Uruguay", "UY");
+    ("Venezuela", "VE");
+  ]
+
+type question =
+  | Popular
+  | Genre of string
+  | Country of string
+  | Words of string
+
+let page_size = 60
+
+let ask question ~page =
+  let by what =
     Printf.sprintf
-      "https://all.api.radio-browser.info/csv/stations/search?limit=%d&order=clickcount&reverse=true&hidebroken=true%s"
-      limit by
+      "https://all.api.radio-browser.info/csv/stations/search?limit=%d&offset=%d&order=clickcount&reverse=true&hidebroken=true%s"
+      page_size (page * page_size) what
   in
-  match String.trim words with
-  | "" -> [ ask "" ]
-  | words ->
+  match question with
+  | Popular -> [ by "" ]
+  | Genre tag -> [ by ("&tagExact=true&tag=" ^ Cover.escaped tag) ]
+  | Country code -> [ by ("&countrycode=" ^ Cover.escaped code) ]
+  | Words words ->
       let words = Cover.escaped words in
       List.map
-        (fun by -> ask (Printf.sprintf "&%s=%s" by words))
+        (fun field -> by (Printf.sprintf "&%s=%s" field words))
         [ "name"; "tag"; "country" ]
 
 (* A field may be quoted, and then holds commas, lines and, doubled, quotation
@@ -113,20 +235,30 @@ let line text =
   |> List.filter (fun word -> not (String.equal word ""))
   |> String.concat " "
 
-let of_row columns row =
-  let rec get columns row name =
+(* What a row has under a column's name, or nothing. *)
+let field columns row name =
+  let rec get columns row =
     match (columns, row) with
     | column :: _, field :: _ when String.equal column name -> field
-    | _ :: columns, _ :: row -> get columns row name
+    | _ :: columns, _ :: row -> get columns row
     | [], _ | _, [] -> ""
   in
-  let get name = line (get columns row name) in
+  line (get columns row)
+
+let of_row columns row =
+  let get = field columns row in
   let url = match get "url_resolved" with "" -> get "url" | url -> url in
   let styles =
     String.split_on_char ',' (get "tags")
     |> List.map String.trim
     |> List.filter (fun tag -> not (String.equal tag ""))
     |> List.take 3 |> String.concat ", "
+  in
+  let country =
+    let code = get "countrycode" in
+    Option.fold
+      (List.find_opt (fun (_, known) -> String.equal known code) countries)
+      ~none:(get "country") ~some:fst
   in
   let sound =
     match (get "codec", get "bitrate") with
@@ -144,15 +276,90 @@ let of_row columns row =
         detail =
           List.filter
             (fun text -> not (String.equal text ""))
-            [ get "country"; styles; sound ]
+            [ country; styles; sound ]
           |> String.concat " · ";
+        logo = address (get "favicon");
       }
+
+type answer = { stations : t list; last : bool }
 
 let of_answer text =
   match csv text with
   | columns :: rows when List.exists (String.equal "url_resolved") columns ->
-      Ok (List.filter_map (of_row columns) rows)
+      Ok
+        {
+          stations = List.filter_map (of_row columns) rows;
+          last = List.length rows < page_size;
+        }
   | _ -> Error (`Station `Unreadable)
+
+let count_urls =
+  List.map
+    (fun what ->
+      Printf.sprintf
+        "https://all.api.radio-browser.info/csv/%s?limit=500&order=stationcount&reverse=true&hidebroken=true"
+        what)
+    [ "countries"; "tags" ]
+
+let counts text =
+  match csv text with
+  | columns :: rows ->
+      List.filter_map
+        (fun row ->
+          let get = field columns row in
+          let key =
+            match get "iso_3166_1" with "" -> get "name" | code -> code
+          in
+          Option.map
+            (fun count -> (key, count))
+            (int_of_string_opt (get "stationcount")))
+        rows
+  | [] -> []
+
+let kept_columns = [ "name"; "url"; "detail"; "logo" ]
+
+let to_file stations =
+  let quoted text =
+    "\"" ^ String.concat "\"\"" (String.split_on_char '"' text) ^ "\""
+  in
+  let row fields = String.concat "," fields ^ "\n" in
+  String.concat ""
+    (row kept_columns
+    :: List.map
+         (fun { name; url; detail; logo } ->
+           row
+             (List.map quoted
+                [ name; url; detail; Option.value logo ~default:"" ]))
+         stations)
+
+let of_file text =
+  match csv text with
+  | columns :: rows ->
+      List.filter_map
+        (fun row ->
+          let get = field columns row in
+          Option.map
+            (fun url ->
+              {
+                name = get "name";
+                url;
+                detail = get "detail";
+                logo = address (get "logo");
+              })
+            (address (get "url")))
+        rows
+  | [] -> []
+
+let is_among stations { url; _ } =
+  List.exists (fun (s : t) -> String.equal s.url url) stations
+
+let without { url; _ } =
+  List.filter (fun (s : t) -> not (String.equal s.url url))
+
+let most_recent = 50
+
+let heard station before =
+  List.take most_recent (station :: without station before)
 
 let merged found =
   let seen = Hashtbl.create 64 in

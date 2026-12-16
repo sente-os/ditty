@@ -2,13 +2,17 @@
  (names ditty stills)
  (libraries
   guitype
+  guitype.haiku
+  guitype-web
   looks
   results
+  stations
   media_kit
   player
   visualiser
   eio
   eio_main
+  logs
   eio.unix
   mtime
   unix)

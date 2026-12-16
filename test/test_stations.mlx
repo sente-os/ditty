@@ -1,0 +1,167 @@
+(* The window stations are found in, used as a person would. *)
+
+open Guitype
+module R = Reactive
+module Station = Player.Station
+
+let has part text = Option.is_some (Player.Cover.find part text)
+let head = "name,url,url_resolved,tags,country,codec,bitrate,hls\n"
+
+let rows name first count =
+  String.concat ""
+    (List.init count (fun i ->
+         Printf.sprintf "%s %d,http://a/%s%d,,jazz,France,MP3,128,0\n" name
+           (first + i) name (first + i)))
+
+type opened = {
+  t : Headless.t;
+  asked : string list ref;
+  favorites : Station.t list R.accessor;
+  played : string list ref;
+  stops : int ref;
+}
+
+let running ?(favorites = []) answer f () =
+  Eio_main.run @@ fun env ->
+  let cache = Filename.temp_dir "ditty" "logos" in
+  Fun.protect ~finally:(fun () -> Sys.rmdir cache) @@ fun () ->
+  let asked = ref [] and played = ref [] and stops = ref 0 in
+  let favorites, set_favorites = R.create_signal favorites in
+  let playing, set_playing = R.create_signal None in
+  let app () =
+    Stations.window
+      ~mono_clock:(Eio.Stdenv.mono_clock env)
+      ~fetch:(fun ~url:_ _path -> Error "No network")
+      ~ask:(fun url ->
+        Eio.Fiber.yield ();
+        asked := url :: !asked;
+        answer url)
+      ~cache
+      {
+        favorites;
+        star =
+          (fun station ->
+            R.update set_favorites (fun before ->
+                if Station.is_among before station then
+                  Station.without station before
+                else station :: before));
+        recent = Const [];
+        playing;
+        says = Const "Artist - Song";
+        play =
+          (fun station ->
+            played := station.url :: !played;
+            R.set set_playing (Some station.url));
+        stop =
+          (fun () ->
+            incr stops;
+            R.set set_playing None);
+      }
+      ~on_close:ignore
+  in
+  Headless.run app (fun t -> f { t; asked; favorites; played; stops })
+
+let check_screen { t; _ } name parts =
+  let screen = Headless.screen t in
+  List.iter
+    (fun (part, there) ->
+      Alcotest.(check bool)
+        (Printf.sprintf "%s: %s\n%s" name part screen)
+        there (has part screen))
+    parts
+
+let rec until ?(tries = 100_000) ({ t; _ } as o) part =
+  Headless.settle t;
+  if has part (Headless.screen t) then ()
+  else if tries = 0 then Alcotest.failf "no %S in\n%s" part (Headless.screen t)
+  else (
+    Eio.Fiber.yield ();
+    until ~tries:(tries - 1) o part)
+
+let directory url =
+  if has "/countries" url then
+    Ok "name,iso_3166_1,stationcount\nFrance,FR,3142\nMonaco,MC,9\n"
+  else if has "/tags" url then Ok "name,stationcount\njazz,1172\n"
+  else if has "tag=jazz" url && has "tagExact" url then
+    Ok (head ^ rows "Jazz" 0 3)
+  else if has "countrycode=FR" url then Ok (head ^ rows "Paris" 0 2)
+  else if has "name=" url then Ok (head ^ rows "Found" 0 1)
+  else if has "tag=" url || has "country=" url then Error "Busy"
+  else if has "offset=0&" url then Ok (head ^ rows "Popular" 0 60)
+  else if has "offset=60&" url then Ok (head ^ rows "Popular" 60 2)
+  else Error ("asked too far: " ^ url)
+
+let looked_through =
+  running directory (fun o ->
+      (* Everything is seen, so the next page is asked for too. *)
+      until o "Popular 61";
+      check_screen o "both pages" [ ("Popular 0", true) ];
+      Headless.select o.t "Jazz (1172)";
+      until o "Jazz 2";
+      check_screen o "a genre" [ ("Popular 0", false) ];
+      Headless.select o.t "France (3142)";
+      until o "Paris 1";
+      let before = List.length !(o.asked) in
+      Headless.select o.t "Favorites";
+      check_screen o "none yet" [ ("No favorites yet", true) ];
+      Alcotest.(check int)
+        "one's own ask nothing" before (List.length !(o.asked)))
+
+let played =
+  running directory (fun o ->
+      Headless.select o.t "Jazz (1172)";
+      until o "Jazz 2";
+      Headless.press o.t "Jazz 1";
+      Alcotest.(check (list string)) "it" [ "http://a/Jazz1" ] !(o.played);
+      check_screen o "what it plays" [ ("Artist - Song", true) ];
+      Headless.key o.t (Char ' ');
+      Alcotest.(check int) "stopped" 1 !(o.stops);
+      check_screen o "no more" [ ("Artist - Song", false) ])
+
+let searched =
+  running directory (fun o ->
+      Headless.edit o.t "nova";
+      until o "Found 0";
+      Headless.edit o.t "http://b/live";
+      Headless.settle o.t;
+      check_screen o "an address"
+        [ ("Play this address", true); ("Found 0", false) ];
+      Headless.select o.t "Jazz (1172)";
+      until o "Jazz 0";
+      check_screen o "a genre ends it" [ ("Play this address", false) ])
+
+let one's_favorites =
+  let station : Station.t =
+    { name = "Mine"; url = "http://m/"; detail = "Ukraine"; logo = None }
+  in
+  running ~favorites:[ station ] directory (fun o ->
+      check_screen o "first" [ ("Mine", true); ("Ukraine", true) ];
+      Alcotest.(check bool)
+        "no stations are asked for" false
+        (List.exists (has "/stations/") !(o.asked));
+      Headless.press_at o.t ~x:0.96 ~y:0.5;
+      Alcotest.(check int) "its star" 0 (List.length (R.get o.favorites)))
+
+let unreachable =
+  running
+    (fun _url -> Error "No network")
+    (fun o ->
+      until o "Radio Browser cannot be reached";
+      let before = List.length !(o.asked) in
+      Headless.press o.t "Try again";
+      Headless.settle o.t;
+      Alcotest.(check bool) "asked again" true (List.length !(o.asked) > before))
+
+let () =
+  let case name f = Alcotest.test_case name `Quick f in
+  Alcotest.run "stations"
+    [
+      ( "window",
+        [
+          case "looked through" looked_through;
+          case "one played" played;
+          case "searched" searched;
+          case "one's favorites" one's_favorites;
+          case "unreachable" unreachable;
+        ] );
+    ]

@@ -54,9 +54,9 @@ let results_open_and_reveal () =
       Headless.key t Down;
       Headless.key t Enter;
       said t "opened Album";
-      Headless.key t (Command (Typed '1'));
+      Headless.key t (Command (Char '1'));
       said t "opened Alarm";
-      Headless.key t (Command (Typed '9'));
+      Headless.key t (Command (Char '9'));
       said t "opened Alarm";
       Headless.edit t "Nothing";
       Headless.press t "No results";

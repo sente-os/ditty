@@ -1,5 +1,30 @@
 # Changes
 
+## 0.2.0 (2026-12-16)
+
+Internet radio to look through, and a song's tags to change.
+
+### New
+
+- Internet radio, I, is a window to look through: stations by genre and by
+  country, the most listened to first, with their logos, those you starred and
+  those you last heard. It still finds one by name or plays an address you
+  paste.
+- File info…, Alt+I, shows a song's tags and sound, and changes the tags of an
+  MP3 or a FLAC file, as Winamp's did. It takes the place of Song information.
+- What turns something on in Ditty's menu, Double size and Visualiser among
+  them, is marked while it is on.
+- Covers are sharp on a screen at 200%.
+- A new icon, drawn to Haiku's guidelines: it stands on the same floor as the
+  system's own.
+
+### Fixed
+
+- Ditty's icon beside a station is its own when it is started from Deskbar's
+  menu too.
+- A search of skins or visuals that finds nothing says so in the middle of the
+  page.
+
 ## 0.1.0 (2026-12-13)
 
 First public release.

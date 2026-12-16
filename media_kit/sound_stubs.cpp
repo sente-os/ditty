@@ -573,9 +573,53 @@ static Station* station_of(value station) {
   return reinterpret_cast<Station*>(Nativeint_val(station));
 }
 
-value media_kit_station(value url) {
-  CAMLparam1(url);
-  CAMLreturn(caml_copy_nativeint(reinterpret_cast<intnat>(new Station(String_val(url)))));
+static std::shared_ptr<Stream>& stream_of(value stream) {
+  return *reinterpret_cast<std::shared_ptr<Stream>*>(Nativeint_val(stream));
+}
+
+static std::string text_of(value text) {
+  return std::string(String_val(text), caml_string_length(text));
+}
+
+value media_kit_stream(value) {
+  auto* stream = new std::shared_ptr<Stream>(new Stream);
+  return caml_copy_nativeint(reinterpret_cast<intnat>(stream));
+}
+
+// Waits, on a system thread, while there is enough.
+value media_kit_stream_append(value stream, value data) {
+  CAMLparam2(stream, data);
+  std::shared_ptr<Stream> into = stream_of(stream);
+  std::string more = text_of(data);
+  caml_release_runtime_system();
+  bool wanted = into->Append(more.data(), more.size());
+  caml_acquire_runtime_system();
+  CAMLreturn(Val_bool(wanted));
+}
+
+value media_kit_stream_say(value stream, value text) {
+  stream_of(stream)->Say(text_of(text));
+  return Val_unit;
+}
+
+value media_kit_stream_finish(value stream, value why) {
+  stream_of(stream)->Finish(text_of(why));
+  return Val_unit;
+}
+
+value media_kit_stream_stop(value stream) {
+  stream_of(stream)->Stop();
+  return Val_unit;
+}
+
+value media_kit_stream_drop(value stream) {
+  delete &stream_of(stream);
+  return Val_unit;
+}
+
+value media_kit_station(value stream) {
+  CAMLparam1(stream);
+  CAMLreturn(caml_copy_nativeint(reinterpret_cast<intnat>(new Station(stream_of(stream)))));
 }
 
 // Waits, on a system thread: empty, or why it cannot be heard.
@@ -598,24 +642,21 @@ value media_kit_station_drop(value station) {
   return Val_unit;
 }
 
-// The station is the sound's from then on.
+// The station is the sound's from then on. Why not, a rate and how many
+// channels.
 value media_kit_tune(value handle, value station) {
   CAMLparam2(handle, station);
-  CAMLlocal2(fields, text);
+  CAMLlocal1(fields);
   Sound* sound = sound_of(handle);
   std::unique_ptr<Station> tuned(station_of(station));
-  std::string name = tuned->Name();
-  int kbps = tuned->Kbps(), rate = tuned->rate, channels = tuned->channels;
+  int rate = tuned->rate, channels = tuned->channels;
   caml_release_runtime_system();
   std::string why = sound->Begin(std::move(tuned));
   caml_acquire_runtime_system();
-  text = caml_alloc_initialized_string(name.size(), name.data());
-  fields = caml_alloc(5, 0);
+  fields = caml_alloc(3, 0);
   Store_field(fields, 0, caml_copy_string(why.c_str()));
-  Store_field(fields, 1, text);
-  Store_field(fields, 2, Val_int(kbps));
-  Store_field(fields, 3, Val_int(rate));
-  Store_field(fields, 4, Val_int(channels));
+  Store_field(fields, 1, Val_int(rate));
+  Store_field(fields, 2, Val_int(channels));
   CAMLreturn(fields);
 }
 

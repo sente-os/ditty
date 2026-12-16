@@ -36,26 +36,48 @@
    (>= 5.5))
   (guitype
    (and
-    (>= 0.4.1)
-    (< 0.5.0)))
+    (>= 0.6.0)
+    (< 0.7.0)))
+  (guitype-web
+   (and
+    (>= 0.6.0)
+    (< 0.7.0)))
   (ppx_guitype
    (and
-    (>= 0.4.1)
-    (< 0.5.0)))
+    (>= 0.6.0)
+    (< 0.7.0)))
   (eio
    (>= 1.5))
   (eio_main
    (>= 1.5))
+  (logs
+   (>= 0.7.0))
   (mtime
    (>= 2.1.0))
   (zipc
    (>= 0.2.0))
+  (spindle-client
+   (and
+    (>= 0.18.1)
+    (< 0.19.0)))
+  (spindle-http
+   (>= 0.18.1))
+  (uri
+   (>= 4.4.0))
   (mlx
    (>= 0.12))
   (alcotest
    (and
     :with-test
     (>= 1.9.1)))
+  (qcheck-core
+   (and
+    :with-test
+    (>= 0.25)))
+  (qcheck-alcotest
+   (and
+    :with-test
+    (>= 0.25)))
   (ocaml-lsp-server
    (and
     :with-dev-setup

@@ -38,19 +38,18 @@ let fetches = 6
 let skin_shape = Float.of_int 275 /. Float.of_int 348
 let style_shape = 4. /. 3.
 
+(* As wide as the visuals' covers may be, for every page, so the window's
+   limits stay the same whichever is shown. *)
+let narrowest = Covers.narrowest style_shape
+let widest = Covers.widest style_shape
+
 let holds name ~words =
   Option.is_some
     (Player.Cover.find
        (String.lowercase_ascii words)
        (String.lowercase_ascii name))
 
-let say what why =
-  (Dialog.alert ~kind:Stop
-     ~text:(what ^ "\n\n" ^ why)
-     ~buttons:[ ("OK", ()) ]
-     ()
-    : unit)
-
+let say what why = Dialog.tell ~kind:Stop (what ^ "\n\n" ^ why)
 let same_text = Option.equal String.equal
 
 (* Whole or not at all. *)
@@ -151,9 +150,9 @@ let own_page (skins : skins) ~files ~refresh ~words =
     | None -> ()
     | Some path as value -> (
         if is_worn value then skins.wear None;
-        match Haiku.Trash.move path with
+        match Files.trash path with
         | Ok () -> refresh ()
-        | Error (`Storage _ as e) -> say "The skin" (Haiku.error_to_string e))
+        | Error (`Storage _ as e) -> say "The skin" (Files.error_to_string e))
   in
   let on_current f () =
     Option.iter (fun (c : _ Covers.cover) -> f c.value) (current ())
@@ -172,6 +171,8 @@ let own_page (skins : skins) ~files ~refresh ~words =
       on_open=skins.wear
       on_delete=remove
       aspect=skin_shape
+      narrowest
+      widest
       empty
     />
     <Separator />
@@ -380,6 +381,8 @@ let museum_page ~mono_clock ~fetch (skins : skins) ~files ~shown ~words =
       on_open=wear
       on_end
       aspect=skin_shape
+      narrowest
+      widest
       empty=(empty ())
     />
     <Separator />
@@ -455,6 +458,8 @@ let styles_page (styles : styles) ~among ~empty ~words ~on_delete =
       on_open=show
       on_delete
       aspect=style_shape
+      narrowest
+      widest
       empty=(empty ())
     />
     <Separator />
@@ -588,9 +593,9 @@ let window ~mono_clock ~fetch ~page skins (styles : styles) ~on_drop ~on_close =
   in
   let shortcuts =
     [
-      (Window.Escape, back);
-      (Command Left_arrow, back);
-      (Command Right_arrow, forward);
+      (Key.Escape, back);
+      (Command Left, back);
+      (Command Right, forward);
       (Command (Char 'f'), fun () -> View.focus search);
     ]
   in

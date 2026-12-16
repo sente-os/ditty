@@ -1093,8 +1093,10 @@ let a_wide_list_is_whole () =
 let the_stations_are_read () =
   let read text =
     Result.map
-      (List.map (fun ({ name; url; detail } : Station.t) ->
-           [ name; url; detail ]))
+      (fun ({ stations; _ } : Station.answer) ->
+        List.map
+          (fun ({ name; url; detail; _ } : Station.t) -> [ name; url; detail ])
+          stations)
       (Result.map_error Station.error_to_string (Station.of_answer text))
   in
   let check name expected text =
@@ -1126,7 +1128,7 @@ let the_stations_are_read () =
     (head ^ "N,http://a,,,,AAC,0,0");
   check "not in pieces, nor elsewhere" (Ok [])
     (head ^ "A,http://a,,,,AAC,64,1\nB,file:///etc,,,,MP3,1,0\nC,,,,,,,\nD\n");
-  let station url : Station.t = { name = url; url; detail = "" } in
+  let station url : Station.t = { name = url; url; detail = ""; logo = None } in
   Alcotest.(check (list string))
     "each once" [ "b"; "a"; "c" ]
     (List.map
@@ -1135,12 +1137,57 @@ let the_stations_are_read () =
           [ [ station "b"; station "a" ]; []; [ station "a"; station "c" ] ]))
 
 let the_stations_are_asked () =
-  Alcotest.(check int) "those most heard" 1 (List.length (Station.search " "));
-  let ends url = List.nth_opt (List.rev (String.split_on_char '&' url)) 0 in
-  Alcotest.(check (list (option string)))
-    "by name, style and country"
-    [ Some "name=r%26b"; Some "tag=r%26b"; Some "country=r%26b" ]
-    (List.map ends (Station.search " r&b "))
+  let ends question ~page =
+    List.map
+      (fun url ->
+        match String.split_on_char '?' url with
+        | [ _; asked ] ->
+            List.filter
+              (fun part ->
+                not
+                  (List.exists
+                     (fun prefix -> String.starts_with ~prefix part)
+                     [ "limit="; "order="; "reverse="; "hidebroken=" ]))
+              (String.split_on_char '&' asked)
+            |> String.concat " "
+        | _ -> url)
+      (Station.ask question ~page)
+  in
+  let check name expected question ~page =
+    Alcotest.(check (list string)) name expected (ends question ~page)
+  in
+  check "those most heard" [ "offset=0" ] Popular ~page:0;
+  check "the next" [ "offset=60" ] Popular ~page:1;
+  check "a genre"
+    [ "offset=0 tagExact=true tag=hip%20hop" ]
+    (Genre "hip hop") ~page:0;
+  check "a country" [ "offset=120 countrycode=FR" ] (Country "FR") ~page:2;
+  check "words"
+    [ "offset=0 name=r%26b"; "offset=0 tag=r%26b"; "offset=0 country=r%26b" ]
+    (Words "r&b") ~page:0
+
+let the_stations_are_kept () =
+  let station ?logo name : Station.t =
+    {
+      name;
+      url = "http://a/" ^ Digest.to_hex (Digest.string name);
+      detail = "France · \"hot\", old";
+      logo;
+    }
+  in
+  let kept = [ station ~logo:"http://a/b.png" "One, \"1\""; station "Two" ] in
+  let names = List.map (fun (s : Station.t) -> s.name) in
+  let again = Station.of_file (Station.to_file kept) in
+  Alcotest.(check bool) "all of each" true (List.equal ( = ) kept again);
+  Alcotest.(check (list string)) "none" [] (names (Station.of_file ""));
+  Alcotest.(check (list string))
+    "heard again, first" [ "Two"; "One" ]
+    (names (Station.heard (station "Two") [ station "One"; station "Two" ]));
+  Alcotest.(check int)
+    "so many" 50
+    (List.length
+       (Station.heard (station "new")
+          (List.init 60 (fun i -> station (string_of_int i)))))
 
 let a_station_says_what_plays () =
   let check name expected text =
@@ -1215,6 +1262,8 @@ let () =
             the_stations_are_read;
           Alcotest.test_case "the stations are asked" `Quick
             the_stations_are_asked;
+          Alcotest.test_case "the stations are kept" `Quick
+            the_stations_are_kept;
           Alcotest.test_case "a station says what plays" `Quick
             a_station_says_what_plays;
           Alcotest.test_case "addresses are known" `Quick addresses_are_known;

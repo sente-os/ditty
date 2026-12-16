@@ -1,0 +1,3 @@
+(library
+ (name radio)
+ (libraries guitype-web eio mtime spindle-client spindle-http uri))

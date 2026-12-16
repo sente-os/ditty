@@ -1,6 +1,7 @@
 (* Ditty, a player that wears Winamp 2's skins. *)
 
 open Guitype
+module Haiku = Guitype_haiku
 module R = Reactive
 module Face = Player.Face
 module Skin = Player.Skin
@@ -17,6 +18,7 @@ module Skin_folder = Player.Skin_folder
 module Cue = Player.Cue
 module Station = Player.Station
 module Media_keys = Media_kit.Media_keys
+module Tag = Player.Tag
 
 (* How often a moving title moves, by a pixel, and the time is read. *)
 let frame = Mtime.Span.(33 * ms)
@@ -26,7 +28,11 @@ let seen_height = 300.
 
 (* How many pixels a side it draws in the small player. *)
 let mini_seen = 160
-let black = Drawing.Rgb (Color.rgb ~red:0 ~green:0 ~blue:0)
+let black = Drawing.Rgb Color.black
+
+(* The program's file, whose icon it wears: Deskbar starts it by a link in its
+   menu, which has none. *)
+let program = Unix.realpath Sys.executable_name
 let greeting = "Ditty: drop a song here"
 
 (* Two presses this near are a double click. *)
@@ -41,6 +47,9 @@ let is_a types path =
     types
 
 let signature = "application/x-vnd.sente-ditty"
+let src = Logs.Src.create "ditty" ~doc:"Ditty, the program"
+
+module L = (val Logs.src_log src : Logs.LOG)
 
 (* The types the system gives those files. *)
 let mime_types =
@@ -52,20 +61,16 @@ let open_songs () =
       match Haiku.File_type.claim ("audio/" ^ kind) ~app:signature with
       | Ok () -> ()
       | Error e ->
-          prerr_endline
-            ("Ditty could not open songs: " ^ Haiku.error_to_string e))
+          L.warn (fun m ->
+              m "Ditty could not claim audio/%s songs: %s" kind
+                (Haiku.error_to_string e)))
     mime_types
 
 let is_skin = is_a [ ".wsz" ]
 
 let ok_or_say what = function
   | Ok () -> ()
-  | Error why ->
-      (Dialog.alert ~kind:Stop
-         ~text:(what ^ "\n\n" ^ why)
-         ~buttons:[ ("OK", ()) ]
-         ()
-        : unit)
+  | Error why -> Dialog.tell ~kind:Stop (what ^ "\n\n" ^ why)
 
 let deskbar_item = "/boot/system/data/Ditty/Deskbar item"
 let styles_file = "/boot/system/data/Ditty/Visuals.zip"
@@ -84,13 +89,16 @@ let styles () =
   with
   | Ok pack -> (Visualiser.Pack.best pack, Visualiser.Pack.all pack)
   | Error why ->
-      prerr_endline ("Ditty's visuals: " ^ why);
+      L.warn (fun m ->
+          m "Ditty could not read its visuals, %s: %s" styles_file why);
       ([], [])
 
 let say_of_deskbar = function
   | Ok () -> ()
   | Error e ->
-      prerr_endline ("Ditty and Deskbar's tray: " ^ Haiku.error_to_string e)
+      L.warn (fun m ->
+          m "Ditty could not change its item in Deskbar's tray: %s"
+            (Haiku.error_to_string e))
 
 let read path =
   match In_channel.with_open_bin path In_channel.input_all with
@@ -200,13 +208,13 @@ let songs_of path =
 
 let folders () : Player.Former_name.folders =
   {
-    settings = Haiku.Folder.find Settings;
-    data = Haiku.Folder.find Data;
-    cache = Haiku.Folder.find Cache;
+    settings = Files.folder Settings;
+    data = Files.folder Data;
+    cache = Files.folder Cache;
   }
 
 let skins_folder () =
-  List.fold_left Filename.concat (Haiku.Folder.find Data) [ "Ditty"; "Skins" ]
+  List.fold_left Filename.concat (Files.folder Data) [ "Ditty"; "Skins" ]
 
 let read_skin path =
   match In_channel.with_open_bin path In_channel.input_all with
@@ -227,8 +235,7 @@ let presets_of path =
       ]
   | ([] | _ :: _ :: _) as presets -> presets
 
-let presets_folder () =
-  Filename.concat (Haiku.Folder.find Settings) "Ditty presets"
+let presets_folder () = Filename.concat (Files.folder Settings) "Ditty presets"
 
 let own_presets () =
   let folder = presets_folder () in
@@ -330,10 +337,218 @@ let playing_station ~url ~name { Sound.kbps; song; name = _ } said =
     live = true;
   }
 
+(* What File info shows of a song: its tags, which may be changed unless it
+   says why not, and what its sound is. *)
+type info = {
+  path : string;  (** In the list. *)
+  file : string;
+  tags : Tag.t;
+  unchangeable : string option;
+  length : string;
+  sound : string;
+}
+
+let info_of path (song : Sound.song) =
+  let source = source_of path in
+  let song = told source.track song in
+  let told : Tag.t =
+    {
+      Tag.empty with
+      title = Option.value song.title ~default:"";
+      artist = Option.value song.artist ~default:"";
+      album = Option.value song.album ~default:"";
+    }
+  in
+  let tags, unchangeable, format, bytes =
+    match (Tag.read source.file, source.part) with
+    | Ok (Some (file : Tag.file)), None ->
+        (file.tags, None, Some file.format, Some file.sound)
+    | Ok (Some file), Some _ ->
+        ( told,
+          Some "It is a track of a CUE sheet, which names it.",
+          Some file.format,
+          None )
+    | Ok None, None ->
+        ( told,
+          Some "Ditty changes the tags of MP3 and FLAC files alone.",
+          None,
+          match Unix.stat source.file with
+          | exception Unix.Unix_error _ -> None
+          | stat -> Some stat.st_size )
+    | Ok None, Some _ ->
+        (told, Some "It is a track of a CUE sheet, which names it.", None, None)
+    | Error e, _ -> (told, Some (Tag.error_to_string e), None, None)
+  in
+  let ms = milliseconds song.duration in
+  let seconds = ms / 1000 in
+  let kind =
+    match format with
+    | Some Tag.Mp3 -> "MP3"
+    | Some Flac -> "FLAC"
+    | None ->
+        String.uppercase_ascii
+          (String.concat ""
+             (String.split_on_char '.' (Filename.extension source.file)))
+  in
+  let kbps =
+    Option.bind bytes (fun bytes ->
+        if ms > 0 then Some (Printf.sprintf "%d kbit/s" (bytes * 8 / ms))
+        else None)
+  in
+  {
+    path;
+    file = source.file;
+    tags;
+    unchangeable;
+    length = Printf.sprintf "%d:%02d" (seconds / 60) (seconds mod 60);
+    sound =
+      String.concat ", "
+        (List.filter
+           (fun part -> not (String.equal part ""))
+           ([ kind ] @ Option.to_list kbps
+           @ [
+               Printf.sprintf "%g kHz" (Float.of_int song.rate /. 1000.);
+               (match song.channels with
+               | 1 -> "mono"
+               | 2 -> "stereo"
+               | n -> Printf.sprintf "%d channels" n);
+             ]));
+  }
+
+(* Its tags, to change and save, as Winamp's File info had them. *)
+let file_info (info : info) ~save ~close () =
+  let field text = R.create_signal ~equals:String.equal text in
+  let title, set_title = field info.tags.title in
+  let artist, set_artist = field info.tags.artist in
+  let album, set_album = field info.tags.album in
+  let year, set_year = field info.tags.year in
+  let track, set_track = field info.tags.track in
+  let genre, set_genre = field info.tags.genre in
+  let comment, set_comment = field info.tags.comment in
+  let problem, set_problem = field "" in
+  let edited () : Tag.t =
+    {
+      title = R.get title;
+      artist = R.get artist;
+      album = R.get album;
+      year = R.get year;
+      track = R.get track;
+      genre = R.get genre;
+      comment = R.get comment;
+    }
+  in
+  let editable = Option.is_none info.unchangeable in
+  let entry text set =
+    <Text_field enabled=editable text=(R.get text) on_change=(R.set set) />
+  in
+  let first = entry title set_title in
+  View.focus first;
+  let keep () =
+    match save (edited ()) with
+    | Ok () -> close ()
+    | Error why -> R.set set_problem why
+  in
+  let buttons =
+    if editable then
+      <Row spacing=Small>
+        <Glue />
+        <Button on_click=close>"Cancel"</Button>
+        <Button
+          default=true
+          enabled=(not (Tag.equal (edited ()) info.tags))
+          on_click=keep>
+          "Save"
+        </Button>
+      </Row>
+    else
+      <Row spacing=Small>
+        <Glue /> <Button default=true on_click=close>"Close"</Button>
+      </Row>
+  in
+  <Window
+    title=(Filename.basename info.file)
+    size=(30., 0.)
+    resizable=false
+    shortcuts=[ (Key.Escape, close) ]
+    on_close=close>
+    <Column>
+      <Column spacing=Small>
+        <Form>
+          <Form.Field label="Title:">first</Form.Field>
+          <Form.Field label="Artist:">(entry artist set_artist)</Form.Field>
+          <Form.Field label="Album:">(entry album set_album)</Form.Field>
+          <Form.Field label="Year:">
+            <Row spacing=Small>
+              (entry year set_year)
+              <Label fill=false>"Track:"</Label>
+              (entry track set_track)
+            </Row>
+          </Form.Field>
+          <Form.Field label="Genre:">(entry genre set_genre)</Form.Field>
+          <Form.Field label="Comment:">(entry comment set_comment)</Form.Field>
+          <Form.Field label="Length:"><Label>info.length</Label></Form.Field>
+          <Form.Field label="Sound:">
+            <Label truncate=true>info.sound</Label>
+          </Form.Field>
+          <Form.Field label="Folder:">
+            <Label truncate=true>(Filename.dirname info.file)</Label>
+          </Form.Field>
+        </Form>
+        <Show when_=(Option.is_some info.unchangeable)>
+          (fun () ->
+            <Paragraph>(Option.value info.unchangeable ~default:"")</Paragraph>)
+        </Show>
+        <Show when_=(not (String.equal (R.get problem) ""))>
+          (fun () -> <Paragraph>(R.get problem)</Paragraph>)
+        </Show>
+      </Column>
+      buttons
+    </Column>
+  </Window>
+
+(* Tracker's columns and queries read a song's attributes, so they say what
+   its tags do. *)
+let label file (t : Tag.t) =
+  let text value =
+    if String.equal value "" then None else Some (Haiku.Attribute.String value)
+  in
+  (* The year of a date, the number of "3/12". *)
+  let number value =
+    let rec upto i =
+      if i < String.length value && value.[i] >= '0' && value.[i] <= '9' then
+        upto (i + 1)
+      else i
+    in
+    match int_of_string_opt (String.sub value 0 (Int.min 9 (upto 0))) with
+    | Some n -> Some (Haiku.Attribute.Int32 (Int32.of_int n))
+    | None -> None
+  in
+  List.iter
+    (fun (name, value) ->
+      match
+        match value with
+        | Some value -> Haiku.Attribute.write ~name file value
+        | None -> Haiku.Attribute.remove ~name file
+      with
+      | Ok () -> ()
+      | Error e ->
+          L.warn (fun m ->
+              m "A song's attribute %s was not written: %s" name
+                (Haiku.error_to_string e)))
+    [
+      ("Audio:Title", text t.title);
+      ("Audio:Artist", text t.artist);
+      ("Audio:Album", text t.album);
+      ("Audio:Year", number t.year);
+      ("Audio:Track", number t.track);
+      ("Audio:Genre", text t.genre);
+      ("Audio:Comment", text t.comment);
+    ]
+
 (* Pictures of songs, kept so each is looked for once: an empty file is one
    that nothing has. *)
 let covers () =
-  List.fold_left Filename.concat (Haiku.Folder.find Cache) [ "Ditty"; "Covers" ]
+  List.fold_left Filename.concat (Files.folder Cache) [ "Ditty"; "Covers" ]
 
 let rec make_folder path =
   if not (Sys.file_exists path) then (
@@ -349,14 +564,21 @@ let write path data =
 
 let timeout = Mtime.Span.(30 * s)
 
-let fetch ~url path =
-  match Download.file ~timeout ~url path with
+let fetch web ~url path =
+  match Guitype_web.download web ~timeout ~url path with
   | Ok Fetched -> Ok ()
   | Ok Not_found -> Error "The server has no such file."
-  | Error (`Download _ as e) -> Error (Download.error_to_string e)
+  | Error (`Download _ as e) -> Error (Guitype_web.error_to_string e)
+
+(* Many a station's is at a server long gone. *)
+let fetch_logo web ~url path =
+  match Guitype_web.download web ~timeout:Mtime.Span.(10 * s) ~url path with
+  | Ok Fetched -> Ok ()
+  | Ok Not_found -> Error "There is none."
+  | Error (`Download _ as e) -> Error (Guitype_web.error_to_string e)
 
 (* What is at a URL. *)
-let fetched url =
+let fetched web url =
   match Filename.temp_file "ditty" ".answer" with
   | exception Sys_error why -> Error why
   | file ->
@@ -364,26 +586,26 @@ let fetched url =
         ~finally:(fun () ->
           match Sys.remove file with () -> () | exception Sys_error _ -> ())
         (fun () ->
-          Result.bind (fetch ~url file) (fun () ->
+          Result.bind (fetch web ~url file) (fun () ->
               Option.to_result ~none:"It cannot be read." (read file)))
 
 (* Where a station's sound is: some addresses are of a list that says so. *)
-let sound_of_address url =
+let sound_of_address web url =
   if not (Station.is_list url) then Ok url
   else
     Result.map_error
       (fun why -> `Sound why)
-      (Result.bind (fetched url) (fun text ->
+      (Result.bind (fetched web url) (fun text ->
            Option.to_result ~none:"There is no station at that address."
              (Station.address_in text)))
 
 (* Fetched into [file]. An answer that could not be had is none yet, and is
    asked for again when the song is next played. *)
-let fetch_cover (song : Cover.song) file =
+let fetch_cover web (song : Cover.song) file =
   let answer = file ^ ".json" in
   let unsure = ref false in
   let get url path =
-    match Download.file ~timeout ~url path with
+    match Guitype_web.download web ~timeout ~url path with
     | Ok Fetched -> true
     | Ok Not_found -> false
     | Error (`Download _) ->
@@ -407,7 +629,7 @@ let fetch_cover (song : Cover.song) file =
   if not (found || !unsure) then write file "";
   found
 
-let cover_of path (song : Cover.song) =
+let cover_of web path (song : Cover.song) =
   let folder = covers () in
   make_folder folder;
   let file key = Filename.concat folder (Digest.to_hex (Digest.string key)) in
@@ -430,11 +652,11 @@ let cover_of path (song : Cover.song) =
           else if
             (not (Sys.file_exists kept))
             && (not (String.equal song.artist ""))
-            && fetch_cover song kept
+            && fetch_cover web song kept
           then Some kept
           else None)
 
-let player ~mono_clock =
+let player ~net ~web ~mono_clock =
   let skin, set_skin = R.create_signal Player.Built_in.skin in
   let skin_kept, keep_skin_file = Setting.text "Skin" ~default:"" in
   let skin_file () = Player.Former_name.path (folders ()) (R.get skin_kept) in
@@ -445,14 +667,13 @@ let player ~mono_clock =
       (Result.map_error Setting.error_to_string (keep value))
   in
   let kept_level name ~default ~least =
-    let kept, keep = Setting.text name ~default:"" in
+    let kept, keep = Setting.number name ~default in
     let level =
-      match float_of_string_opt (R.get kept) with
-      | Some level when level >= least && level <= 1. -> level
-      | Some _ | None -> default
+      let level = R.get kept in
+      if level >= least && level <= 1. then level else default
     in
     let level, set = R.create_signal ~equals:Float.equal level in
-    (level, set, fun () -> set_of keep (Printf.sprintf "%.3f" (R.get level)))
+    (level, set, fun () -> set_of keep (R.get level))
   in
   let volume, set_volume, keep_volume =
     kept_level "Volume" ~default:0.8 ~least:0.
@@ -488,7 +709,7 @@ let player ~mono_clock =
   (* Where the position's thumb is held, until it is let go. *)
   let sought, set_sought = R.create_signal None in
   let list_file =
-    Filename.concat (Haiku.Folder.find Settings) "Ditty playlist.m3u"
+    Filename.concat (Files.folder Settings) "Ditty playlist.m3u"
   in
   let list, set_list =
     R.create_signal
@@ -542,6 +763,9 @@ let player ~mono_clock =
   in
   (* A station is reached unless something else is started meanwhile. *)
   let started = ref 0 and tuned = ref None and leave_off = ref (fun () -> ()) in
+  let reached, set_reached =
+    R.create_signal ~equals:(Option.equal String.equal) None
+  in
   let tune ({ path = url; title = name; _ } : Playlist.song) =
     let left, resolve = Eio.Promise.create () in
     (leave_off := fun () -> ignore (Eio.Promise.try_resolve resolve () : bool));
@@ -551,16 +775,18 @@ let player ~mono_clock =
     R.set set_status Face.Stopped;
     incr saying;
     R.set set_said (Some ("Connecting to " ^ name));
+    R.set set_reached (Some url);
     let outcome =
       Eio.Fiber.first
         (fun () ->
-          Some (Result.bind (sound_of_address url) (Sound.tune (sound ()))))
+          Some (Result.bind (sound_of_address web url) (Sound.tune (sound ()))))
         (fun () ->
           Eio.Promise.await left;
           None)
     in
     if mine = !started then (
       R.set set_said None;
+      R.set set_reached None;
       match outcome with
       | None -> ()
       | Some (Ok (station : Sound.station)) ->
@@ -582,7 +808,8 @@ let player ~mono_clock =
   let give_up () =
     incr started;
     !leave_off ();
-    R.set set_said None
+    R.set set_said None;
+    R.set set_reached None
   in
   let start index =
     Option.iter
@@ -680,7 +907,7 @@ let player ~mono_clock =
   let followed = ref None in
   App.fork (fun () ->
       Eio.Switch.run @@ fun sw ->
-      let sound = Sound.create ~sw in
+      let sound = Sound.create ~sw ~net ~mono_clock ~web in
       Eio.Promise.resolve made sound;
       make_ready ();
       let rec after () =
@@ -911,9 +1138,7 @@ let player ~mono_clock =
   in
   let turn_visualiser () = turn visualiser_shown keep_visualiser_shown in
   let styles = lazy (styles ()) in
-  let in_turn_file =
-    Filename.concat (Haiku.Folder.find Settings) "Ditty visuals"
-  in
+  let in_turn_file = Filename.concat (Files.folder Settings) "Ditty visuals" in
   let in_turn =
     lazy
       (R.create_signal
@@ -997,19 +1222,19 @@ let player ~mono_clock =
     | Playlist -> turn_list ()
     | Menu | Minimize | Volume | Balance | Position -> ()
   in
-  let height_kept, keep_height = Setting.text "Playlist height" ~default:"" in
+  let height_kept, keep_height = Setting.int "Playlist height" ~default:0 in
   let height, set_height =
     R.create_signal
-      (match int_of_string_opt (R.get height_kept) with
-      | Some height when height > 0 && height < 2000 -> height
-      | Some _ | None -> List_face.height_of ~rows:9)
+      (let height = R.get height_kept in
+       if height > 0 && height < 2000 then height
+       else List_face.height_of ~rows:9)
   in
-  let width_kept, keep_list_width = Setting.text "Playlist width" ~default:"" in
+  let width_kept, keep_list_width = Setting.int "Playlist width" ~default:0 in
   let list_width, set_list_width =
     R.create_signal ~equals:Int.equal
-      (match int_of_string_opt (R.get width_kept) with
-      | Some width when width > 0 && width < 2000 -> List_face.width_of width
-      | Some _ | None -> List_face.least_width)
+      (let width = R.get width_kept in
+       if width > 0 && width < 2000 then List_face.width_of width
+       else List_face.least_width)
   in
   let first, set_first = R.create_signal 0 in
   let first_shown () =
@@ -1047,26 +1272,36 @@ let player ~mono_clock =
   in
   let finding, set_finding = R.create_signal ~equals:Bool.equal false in
   let find () = R.set set_finding true in
-  let seeking, set_seeking = R.create_signal ~equals:Bool.equal false in
-  let find_station () = R.set set_seeking true in
-  let on_key = function
-    | 'z' -> act Previous
-    | 'x' -> act Play
-    | 'c' -> act Pause
-    | 'v' -> act Stop
-    | 'b' -> act Next
-    | 's' -> act Shuffle
-    | 'r' -> act Repeat
-    | 'l' -> act Open
-    | '\127' -> remove ()
-    | '\n' -> Option.iter start (Playlist.selected (R.get list))
-    | 'j' -> find ()
-    | 'i' -> find_station ()
-    | '\028' -> seek_by (-1)
-    | '\029' -> seek_by 1
-    | '\030' -> change_selected (Playlist.move_selection (-1))
-    | '\031' -> change_selected (Playlist.move_selection 1)
-    | _ -> ()
+  let stations_shown, set_stations_shown =
+    R.create_signal ~equals:Bool.equal false
+  in
+  let open_stations () =
+    (* Closed first, so it opens in front. *)
+    if R.get stations_shown then (
+      R.set set_stations_shown false;
+      Eio.Fiber.yield ());
+    R.set set_stations_shown true
+  in
+  let on_key : Key.t -> unit = function
+    | Char 'z' -> act Previous
+    | Char 'x' -> act Play
+    | Char 'c' -> act Pause
+    | Char 'v' -> act Stop
+    | Char 'b' -> act Next
+    | Char 's' -> act Shuffle
+    | Char 'r' -> act Repeat
+    | Char 'l' -> act Open
+    | Delete -> remove ()
+    | Enter -> Option.iter start (Playlist.selected (R.get list))
+    | Char 'j' -> find ()
+    | Char 'i' -> open_stations ()
+    | Left -> seek_by (-1)
+    | Right -> seek_by 1
+    | Up -> change_selected (Playlist.move_selection (-1))
+    | Down -> change_selected (Playlist.move_selection 1)
+    | Char _ | Page_up | Page_down | Home | End | Escape | Backspace | Command _
+      ->
+        ()
   in
   let slide (control : Face.control) x =
     Option.iter
@@ -1189,7 +1424,7 @@ let player ~mono_clock =
       match R.get covered with
       | None -> R.set set_cover None
       | Some (file, known) ->
-          App.fork (fun () -> R.set set_cover (cover_of file known)));
+          App.fork (fun () -> R.set set_cover (cover_of web file known)));
   let play_or_pause () =
     match R.get status with Playing -> pause () | Paused | Stopped -> play ()
   in
@@ -1236,13 +1471,13 @@ let player ~mono_clock =
              (Int64.of_float (part *. Mtime.Span.to_float_ns song.duration))))
       (R.get playing)
   in
-  let on_mini_key : Canvas.key -> unit = function
-    | Typed ' ' -> play_or_pause ()
+  let on_mini_key : Key.t -> unit = function
+    | Char ' ' -> play_or_pause ()
     | Left -> act Previous
     | Right -> act Next
-    | Typed c -> on_key (Char.lowercase_ascii c)
-    | Up | Down | Page_up | Page_down | Home | End | Enter | Backspace | Delete
-    | Command _ ->
+    | Char c -> on_key (Char (Char.lowercase_ascii c))
+    | Up | Down | Page_up | Page_down | Home | End | Enter | Escape | Backspace
+    | Delete | Command _ ->
         ()
   in
   (* A click on the icon closes it by taking the keyboard from it, and would
@@ -1262,35 +1497,94 @@ let player ~mono_clock =
       in
       if Option.is_some (R.get mini_at) then R.set set_mini_at None
       else if not just_dismissed then R.set set_mini_at (Some frame));
-  let info_shown, set_info_shown = R.create_signal ~equals:Bool.equal false in
-  let turn_info () =
-    if Option.is_some (R.get playing) then R.update set_info_shown not
+  let info, set_info =
+    R.create_signal
+      ~equals:(Option.equal (fun (a : info) b -> String.equal a.path b.path))
+      None
+  in
+  let info_shown = R.Derived (fun () -> Option.is_some (R.get info)) in
+  let show_info ({ path; _ } : Playlist.song) =
+    if not (Station.is_address path) then
+      let { file; part; _ } = source_of path in
+      match Sound.read ?part file with
+      | Ok song ->
+          R.set set_info None;
+          R.set set_info (Some (info_of path song));
+          Window.to_front info_shown
+      | Error e ->
+          ok_or_say (Filename.basename path) (Error (Sound.error_to_string e))
+  in
+  let song_at place = Option.bind place (Playlist.song (R.get list)) in
+  let current_song () = song_at (Playlist.current (R.get list)) in
+  let info_of_current () = Option.iter show_info (current_song ()) in
+  let info_of_selected () =
+    Option.iter show_info
+      (match Playlist.selected (R.get list) with
+      | Some _ as place -> song_at place
+      | None -> current_song ())
+  in
+  let save_tags (shown : info) tags =
+    match Tag.write shown.file tags with
+    | Error e -> Error (Tag.error_to_string e)
+    | Ok written ->
+        label shown.file tags;
+        (match Sound.read shown.file with
+        | Error (`Sound _) -> ()
+        | Ok song -> (
+            know shown.path song;
+            match R.get playing with
+            | Some ({ source; live = false; _ } : playing)
+              when String.equal source.file shown.file -> (
+                R.set set_playing (Some (playing_of shown.path song));
+                match written with
+                | In_place -> ()
+                | Sound_moved -> (
+                    let at = Sound.position (sound ()) in
+                    match open_song shown.path with
+                    | Ok _ -> (
+                        Sound.seek (sound ()) at;
+                        match R.get status with
+                        | Face.Playing -> Sound.play (sound ())
+                        | Stopped | Paused -> ())
+                    | Error e ->
+                        ok_or_say
+                          (Filename.basename shown.path)
+                          (Error (Sound.error_to_string e))))
+            | Some _ | None -> ()));
+        Ok ()
   in
   let music_menu page =
     <Menu title="Ditty">
       <Menu.Item on_click=ask>"Open…"</Menu.Item>
       <Menu.Item on_click=find>"Find a song…"</Menu.Item>
-      <Menu.Item on_click=find_station>"Internet radio…"</Menu.Item>
-      <Menu.Item on_click=turn_info enabled=(Option.is_some (R.get playing))>
-        "Song information"
+      <Menu.Item on_click=open_stations>"Internet radio"</Menu.Item>
+      <Menu.Item
+        on_click=info_of_current
+        enabled=(match current_song () with
+                | Some { path; _ } -> not (Station.is_address path)
+                | None -> false)>
+        "File info…"
       </Menu.Item>
-      <Menu.Item on_click=(fun () -> R.update set_stopping not)>
-        (if R.get stopping then "Play on after this song"
-         else "Stop after this song")
+      <Menu.Item
+        on_click=(fun () -> R.update set_stopping not) checked=(R.get stopping)>
+        "Stop after this song"
       </Menu.Item>
       <Menu.Item
         on_click=(fun () ->
                    set_repeat
-                     (match repeat () with One -> Once | Once | All -> One))>
-        (match repeat () with
-        | One -> "Stop repeating"
-        | Once | All -> "Repeat this song")
+                     (match repeat () with One -> Once | Once | All -> One))
+        checked=(match repeat () with One -> true | Once | All -> false)>
+        "Repeat this song"
       </Menu.Item>
       <Menu.Separator />
       <Menu.Item on_click=(open_looks page)>"Skins and visuals"</Menu.Item>
-      <Menu.Item on_click=turn_double>"Double size"</Menu.Item>
+      <Menu.Item on_click=turn_double checked=(R.get double)>
+        "Double size"
+      </Menu.Item>
       <Menu.Separator />
-      <Menu.Item on_click=turn_visualiser>"Visualiser"</Menu.Item>
+      <Menu.Item on_click=turn_visualiser checked=(R.get visualiser_shown)>
+        "Visualiser"
+      </Menu.Item>
     </Menu>
   in
   let menu_place = Face.place Menu and minimize_place = Face.place Minimize in
@@ -1547,6 +1841,7 @@ let player ~mono_clock =
     let sort f = Playlist.sort (fun song -> String.lowercase_ascii (f song)) in
     ask
       [
+        [ ("File info…", info_of_selected) ];
         [
           change "Sort by title" (sort (fun song -> song.title));
           change "Sort by file name"
@@ -1627,8 +1922,8 @@ let player ~mono_clock =
         | Some Size ->
             ok_or_say "The playlist"
               (Result.map_error Setting.error_to_string
-                 (keep_height (string_of_int (R.get height))));
-            set_of keep_list_width (string_of_int (R.get list_width))
+                 (keep_height (R.get height)));
+            set_of keep_list_width (R.get list_width)
         | Some
             ( Close | Shade | Add | Remove | Select | Arrange | List_file
             | Transport _ | Scroll )
@@ -1637,20 +1932,13 @@ let player ~mono_clock =
     | Scrolled, _ -> R.set set_first (Int.max 0 (first_shown () + (3 * y)))
   in
   App.on_quit quit;
-  let info_shortcuts =
-    [
-      (Window.Escape, fun () -> R.set set_info_shown false);
-      (Command (Char 'i'), turn_info);
-    ]
-  in
   let closed turn () = if not !quitting then turn () in
   let shortcuts =
     [
-      ( Window.Command Up_arrow,
-        fun () -> change_selected (Playlist.move_selected (-1)) );
-      (Command Down_arrow, fun () -> change_selected (Playlist.move_selected 1));
+      (Key.Command Up, fun () -> change_selected (Playlist.move_selected (-1)));
+      (Command Down, fun () -> change_selected (Playlist.move_selected 1));
       (Command (Char 'a'), fun () -> R.update set_list Playlist.select_all);
-      (Command (Char 'i'), turn_info);
+      (Command (Char 'i'), info_of_current);
     ]
   in
   let main_menus = menus () in
@@ -1755,6 +2043,10 @@ let player ~mono_clock =
       | Stopped -> Stopped
     in
     let known () = Option.is_some (R.get playing) in
+    let skips : Media_buttons.button -> bool = function
+      | Previous | Next -> known ()
+      | Play_pause | Stop -> true
+    in
     let title =
       <Canvas
         width=Mini_face.song_fit.width
@@ -1781,7 +2073,10 @@ let player ~mono_clock =
           on_change=seek_along
         />
         <Media_buttons
-          state=(state ()) previous=(known ()) next=(known ()) on_press=on_mini
+          state=(state ())
+          buttons=[ Previous; Play_pause; Stop; Next ]
+          enabled=skips
+          on_press=on_mini
         />
       </Column>
     </Row>
@@ -1811,7 +2106,7 @@ let player ~mono_clock =
   in
   let result (place, (song : Playlist.song)) : _ Results.item =
     let icon : Icon.source =
-      if Station.is_address song.path then File Sys.executable_name
+      if Station.is_address song.path then File program
       else File (source_of song.path).file
     in
     {
@@ -1833,7 +2128,7 @@ let player ~mono_clock =
     on_dismiss=(fun () -> R.set set_finding false)>
     <Frame width=(Exactly 44.)>
       <Results
-        icon=(Icon.File Sys.executable_name)
+        icon=(Icon.File program)
         hint="Find a song in the playlist"
         query=(R.get words)
         on_query=(fun text ->
@@ -1847,104 +2142,87 @@ let player ~mono_clock =
       />
     </Frame>
   </Palette>;
-  let asked, set_asked = R.create_signal ~equals:String.equal "" in
-  let answer, set_answer = R.create_signal `Asking in
-  let station_chosen, choose_station =
-    R.create_signal ~equals:(Option.equal String.equal) None
-  in
-  let ask_radio words =
-    match Station.address words with
-    | Some url ->
-        `Found
-          [
-            {
-              Station.url;
-              name = Station.address_name url;
-              detail = "Play this address";
-            };
-          ]
-    | None -> (
-        let answers =
-          Eio.Fiber.List.map
-            (fun url ->
-              Result.bind (fetched url) (fun text ->
-                  Result.map_error Station.error_to_string
-                    (Station.of_answer text)))
-            (Station.search words)
-        in
-        match (List.filter_map Result.to_option answers, answers) with
-        | [], _ :: _ -> `Failed
-        | found, _ -> `Found (Station.merged found))
-  in
-  (* Typing stops for so long before it is asked. *)
-  let pause_typing = Mtime.Span.(400 * ms) in
-  R.create_effect (fun () ->
-      let words = String.trim (R.get asked) in
-      if R.get seeking then (
-        R.set set_answer `Asking;
-        App.fork (fun () ->
-            if not (String.equal words "") then
-              Eio.Time.Mono.sleep_span mono_clock pause_typing;
-            R.set set_answer (ask_radio words))));
-  let stations () =
-    match R.get answer with
-    | `Found stations -> stations
-    | `Asking | `Failed -> []
-  in
-  let best_station =
-    R.create_memo (fun () ->
-        let found = List.map (fun (s : Station.t) -> s.url) (stations ()) in
-        match R.get station_chosen with
-        | Some url when List.exists (String.equal url) found -> Some url
-        | Some _ | None -> List.nth_opt found 0)
-  in
-  let station_result ({ name; url; detail } : Station.t) : _ Results.item =
-    { icon = File Sys.executable_name; name; detail; group = ""; value = url }
-  in
-  let play_station url =
-    let found =
-      List.find_opt
-        (fun (s : Station.t) -> String.equal s.url url)
-        (stations ())
+  let station_list name =
+    let file = Filename.concat (Files.folder Settings) name in
+    let stations, set_stations =
+      R.create_signal (Station.of_file (Option.value (read file) ~default:""))
     in
-    R.set set_seeking false;
-    R.update set_list (fun list ->
-        let list =
-          if Option.is_some (Playlist.place_of url list) then list
-          else Playlist.add [ url ] list
-        in
-        Option.fold found ~none:list ~some:(fun (s : Station.t) ->
-            Playlist.called s.name ~path:url list));
+    ( stations,
+      fun f ->
+        R.update set_stations f;
+        write_or_say file (Station.to_file (R.get stations)) )
+  in
+  let favorites, change_favorites = station_list "Ditty favorite stations" in
+  let recent, change_recent = station_list "Ditty recent stations" in
+  let star station =
+    change_favorites (fun stations ->
+        if Station.is_among stations station then
+          Station.without station stations
+        else stations @ [ station ])
+  in
+  (* The one last played from the window, which the next takes the place of:
+     going through stations leaves one in the playlist, not each. *)
+  let tried = ref None in
+  let play_station ({ name; url; _ } as station : Station.t) =
+    let is_there url = Option.is_some (Playlist.place_of url (R.get list)) in
+    if not (is_there url) then (
+      give_up ();
+      R.update set_list (fun list ->
+          Playlist.add [ url ]
+            (Playlist.filter
+               (fun (song : Playlist.song) ->
+                 not (Option.equal String.equal !tried (Some song.path)))
+               list));
+      tried := Some url);
+    R.update set_list (Playlist.called name ~path:url);
+    change_recent (Station.heard station);
     Option.iter
       (fun place ->
         change_selected (Playlist.select place);
         start place)
       (Playlist.place_of url (R.get list))
   in
-  <Palette
-    margin=No_spacing
-    shown=(R.get seeking)
-    on_dismiss=(fun () -> R.set set_seeking false)>
-    <Frame width=(Exactly 44.)>
-      <Results
-        icon=(Icon.File Sys.executable_name)
-        hint="Find a radio station"
-        query=(R.get asked)
-        on_query=(fun text ->
-                   R.set set_asked text;
-                   R.set choose_station None)
-        items=(List.map station_result (stations ()))
-        selected=(fun url ->
-                   Option.equal String.equal (R.get best_station) (Some url))
-        on_select=(fun url -> R.set choose_station (Some url))
-        on_open=play_station
-        empty=(match R.get answer with
-              | `Asking -> "Asking Radio Browser…"
-              | `Failed -> "Radio Browser cannot be reached"
-              | `Found _ -> "No such station")
-      />
-    </Frame>
-  </Palette>;
+  let station_playing () =
+    match (R.get reached, R.get playing) with
+    | (Some _ as url), _ -> url
+    | None, Some { live = true; source; _ } -> Some source.file
+    | None, (Some _ | None) -> None
+  in
+  let station_says () =
+    match (R.get reached, R.get playing) with
+    | Some _, _ -> "Connecting…"
+    | None, Some { live = true; song = { artist = Some artist; title; _ }; _ }
+      ->
+        artist ^ " - " ^ Option.value title ~default:""
+    | ( None,
+        Some
+          {
+            live = true;
+            song = { artist = None; title = Some title; album; _ };
+            _;
+          } )
+      when not (Option.equal String.equal album (Some title)) ->
+        title
+    | None, (Some _ | None) -> ""
+  in
+  let stations_window () =
+    let cache =
+      List.fold_left Filename.concat (Files.folder Cache) [ "Ditty"; "Logos" ]
+    in
+    make_folder cache;
+    Stations.window ~mono_clock ~fetch:(fetch_logo web) ~ask:(fetched web)
+      ~cache
+      {
+        favorites;
+        star;
+        recent;
+        playing = R.Derived station_playing;
+        says = R.Derived station_says;
+        play = play_station;
+        stop;
+      } ~on_close:(fun () -> R.set set_stations_shown false)
+  in
+  Window.while_ stations_shown stations_window;
   let visualiser () =
     let show = styles_in_turn () in
     let seen, set_seen = R.create_signal None in
@@ -1953,17 +2231,15 @@ let player ~mono_clock =
     let next () = Visualiser.Show.turn show in
     let least_wide, least_high = Frame_face.least in
     let side name ~default ~least =
-      let kept, keep = Setting.text name ~default:"" in
+      let kept, keep = Setting.int name ~default in
       let value, set_value =
         R.create_signal
-          (match int_of_string_opt (R.get kept) with
-          | Some side when side >= least && side < 2000 -> side
-          | Some _ | None -> default)
+          (let side = R.get kept in
+           if side >= least && side < 2000 then side else default)
       in
       let keep () =
         ok_or_say "The visualiser"
-          (Result.map_error Setting.error_to_string
-             (keep (string_of_int (R.get value))))
+          (Result.map_error Setting.error_to_string (keep (R.get value)))
       in
       (value, (fun side -> R.set set_value (Int.max least side)), keep)
     in
@@ -2053,13 +2329,13 @@ let player ~mono_clock =
       set_width width;
       set_height height
     in
-    let on_typed = function
-      | ' ' -> next ()
-      | 'f' -> turn_full ()
-      | c -> on_key c
+    let on_typed : Key.t -> unit = function
+      | Char ' ' -> next ()
+      | Char 'f' -> turn_full ()
+      | key -> on_key key
     in
     let menus = menus ~page:In_turn () in
-    let escape = [ (Window.Escape, turn_visualiser) ] in
+    let escape = [ (Key.Escape, turn_visualiser) ] in
     <Skin_window
       title="Visualiser"
       menus
@@ -2080,7 +2356,6 @@ let player ~mono_clock =
     </Skin_window>;
     Window.while_ full (fun () ->
         let draw (size : Drawing.size) =
-          room := Some size;
           let whole : Drawing.rect =
             { left = 0.; top = 0.; right = size.width; bottom = size.height }
           in
@@ -2091,15 +2366,15 @@ let player ~mono_clock =
           in
           [ ground; Drawing.area whole () ]
         in
-        let on_key : Canvas.key -> unit = function
-          | Typed ' ' | Right | Left -> next ()
-          | Typed 'f' | Enter -> turn_full ()
-          | Typed c -> on_key (Char.lowercase_ascii c)
-          | Up | Down | Page_up | Page_down | Home | End | Backspace | Delete
-          | Command _ ->
+        let on_key : Key.t -> unit = function
+          | Char ' ' | Right | Left -> next ()
+          | Char 'f' | Enter -> turn_full ()
+          | Char c -> on_key (Char (Char.lowercase_ascii c))
+          | Up | Down | Page_up | Page_down | Home | End | Escape | Backspace
+          | Delete | Command _ ->
               ()
         in
-        let escape = [ (Window.Escape, turn_full) ] in
+        let escape = [ (Key.Escape, turn_full) ] in
         let size = (36., 22.) in
         let tall _size = 10. in
         let canvas =
@@ -2110,6 +2385,7 @@ let player ~mono_clock =
             draw
             on_double_press=turn_full
             on_key
+            on_size=(fun size -> room := Some size)
           />
         in
         <Window
@@ -2131,12 +2407,11 @@ let player ~mono_clock =
       write_or_say in_turn_file (String.concat "\n" names)
     in
     let cache =
-      List.fold_left Filename.concat (Haiku.Folder.find Cache)
-        [ "Ditty"; "Skins" ]
+      List.fold_left Filename.concat (Files.folder Cache) [ "Ditty"; "Skins" ]
     in
     make_folder cache;
     let worn () = match skin_file () with "" -> None | path -> Some path in
-    Looks.window ~mono_clock ~fetch
+    Looks.window ~mono_clock ~fetch:(fetch web)
       ~page:(Option.value (R.get looks) ~default:Looks.Skins)
       {
         folder = skins;
@@ -2210,74 +2485,33 @@ let player ~mono_clock =
           on_pointer=on_list
         />
       </Skin_window>);
-  let info () =
-    let of_playing f () = Option.fold (R.get playing) ~none:"" ~some:f in
-    let of_song f = of_playing (fun { song; _ } -> f song) in
-    let title = of_playing (fun { known; _ } -> known.title) in
-    let artist = of_song (fun song -> Option.value song.artist ~default:"") in
-    let length =
-      of_playing (fun { song; live; _ } ->
-          if live then ""
-          else
-            let seconds = milliseconds song.duration / 1000 in
-            Printf.sprintf "%d:%02d" (seconds / 60) (seconds mod 60))
-    in
-    let sound =
-      of_playing (fun { song; kbps; _ } ->
-          String.concat ", "
-            (Option.to_list (Option.map (Printf.sprintf "%d kbit/s") kbps)
-            @ [
-                Printf.sprintf "%g kHz" (Float.of_int song.rate /. 1000.);
-                (if song.channels > 1 then "stereo" else "mono");
-              ]))
-    in
-    let of_file f =
-      of_playing (fun { source; live; _ } -> if live then "" else f source.file)
-    in
-    let file = of_file Filename.basename
-    and folder = of_file Filename.dirname in
-    let album_if wanted =
-      of_playing (fun { song; live; _ } ->
-          if Bool.equal live wanted then Option.value song.album ~default:""
-          else "")
-    in
-    let album = album_if false and station = album_if true in
-    let address =
-      of_playing (fun { source; live; _ } -> if live then source.file else "")
-    in
-    <Window
-      title="Song information"
-      resizable=false
-      on_close=(fun () -> R.set set_info_shown false)
-      shortcuts=info_shortcuts>
-      <Details>
-        <Details.Item name="Title">(title ())</Details.Item>
-        <Details.Item name="Artist">(artist ())</Details.Item>
-        <Details.Item name="Album">(album ())</Details.Item>
-        <Details.Item name="Station">(station ())</Details.Item>
-        <Details.Item name="Length">(length ())</Details.Item>
-        <Details.Item name="Sound">(sound ())</Details.Item>
-        <Details.Item name="File">(file ())</Details.Item>
-        <Details.Item name="Folder">(folder ())</Details.Item>
-        <Details.Item name="Address">(address ())</Details.Item>
-      </Details>
-    </Window>
-  in
-  Window.while_ info_shown info
+  Window.while_ info_shown (fun () ->
+      Option.iter
+        (fun shown ->
+          file_info shown ~save:(save_tags shown)
+            ~close:(fun () -> R.set set_info None)
+            ())
+        (R.untrack (fun () -> R.get info)))
 
 let () =
+  Log.setup ();
   Random.self_init ();
   (match Player.Former_name.move (folders ()) with
   | Ok () -> ()
   | Error (`Former_name _ as e) ->
-      prerr_endline (Player.Former_name.error_to_string e));
+      L.warn (fun m -> m "%s" (Player.Former_name.error_to_string e)));
+  let about =
+    {
+      App.name = "Ditty";
+      version = "0.2.0";
+      description = "Plays your songs, in any of Winamp 2's skins.";
+      maker = "Sente";
+      since = 2026;
+    }
+  in
   Eio_main.run @@ fun env ->
-  App.main ~id:signature
-    ~about:
-      {
-        name = "Ditty";
-        version = "0.1.0";
-        description = "Plays your songs, in any of Winamp 2's skins.";
-        maker = "Sente";
-        since = 2026;
-      } (fun () -> player ~mono_clock:(Eio.Stdenv.mono_clock env))
+  Eio.Switch.run @@ fun sw ->
+  let mono_clock = Eio.Stdenv.mono_clock env in
+  let net = Eio.Stdenv.net env in
+  let web = Guitype_web.create ~sw ~net ~mono_clock ~about in
+  App.main ~id:signature ~about (fun () -> player ~net ~web ~mono_clock)

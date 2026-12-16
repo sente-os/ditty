@@ -1,6 +1,6 @@
 (library
  (name media_kit)
- (libraries eio eio.unix mtime unix)
+ (libraries radio guitype-web eio eio.unix mtime unix)
  (foreign_archives media_kit_toolkit)
  (c_library_flags
   (:include link_flags.sexp)))
@@ -35,7 +35,7 @@
  (action
   (with-stdout-to
    link_flags.sexp
-   (echo "(-lmedia -lcurl -lbe -lstdc++)"))))
+   (echo "(-lmedia -lbe -lstdc++)"))))
 
 (rule
  (enabled_if

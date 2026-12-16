@@ -5,6 +5,7 @@ type t = {
   name : string;
   url : string;  (** Where its sound is. *)
   detail : string;  (** Where it is from, what it plays and how well. *)
+  logo : string option;  (** The URL of a picture. *)
 }
 
 val is_address : string -> bool
@@ -27,14 +28,49 @@ type error = [ `Station of [ `Unreadable ] ]
 
 val error_to_string : error -> string
 
-val search : string -> string list
-(** The URLs that ask Radio Browser for the stations of that name, of that style
-    and from that country, or with [""] for those most listened to. The
-    likeliest first. *)
+val genres : (string * string) list
+(** What the genres worth looking through are called, and Radio Browser's tag
+    for each: its own tags are anyone's, and thousands. *)
 
-val of_answer : string -> (t list, [> error ]) result
+val countries : (string * string) list
+(** The countries of many stations, each with its two letters, by name. *)
+
+type question =
+  | Popular  (** Those most listened to. *)
+  | Genre of string  (** A tag. *)
+  | Country of string  (** Two letters. *)
+  | Words of string  (** In a name, a style or a country. *)
+
+val ask : question -> page:int -> string list
+(** The URLs that ask Radio Browser for a page of the stations, from 0, those
+    most listened to first. Of several, the likeliest first. *)
+
+type answer = { stations : t list; last : bool  (** No more come after. *) }
+
+val of_answer : string -> (answer, [> error ]) result
 (** What it answers, in CSV: without those whose sound comes in pieces, as HLS
     does. *)
+
+val count_urls : string list
+(** The URLs that ask how many stations each country and each tag has. *)
+
+val counts : string -> (string * int) list
+(** What either answers: a country's two letters, or a tag, and how many. A few
+    of them {!of_answer} leaves out. *)
+
+val to_file : t list -> string
+(** To keep them, in CSV of Ditty's own. *)
+
+val of_file : string -> t list
+(** Those kept: none of what {!to_file} did not write. *)
+
+val is_among : t list -> t -> bool
+(** Stations are the same when their addresses are. *)
+
+val without : t -> t list -> t list
+
+val heard : t -> t list -> t list
+(** The stations last listened to, this one now the first. *)
 
 val merged : t list list -> t list
 (** All of them, each address once. *)
