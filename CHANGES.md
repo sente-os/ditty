@@ -13,7 +13,7 @@
   for the song selected. It takes the place of Song information.
 - What turns something on in Ditty's menu, Double size and Visualiser among
   them, is marked while it is on.
-- Built on guitype 0.5.
+- Built on guitype 0.6.
 
 ## 0.1.0 (2026-12-13)
 
