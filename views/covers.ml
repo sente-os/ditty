@@ -101,7 +101,11 @@ let draw_box plan ~(read : ?height:float -> string -> Drawing.picture option)
     ~frame:({ left; top; right; bottom } as frame : Drawing.rect) (c : _ cover)
     =
   let em = plan.em in
-  match Option.bind c.picture (fun file -> read ~height:plan.cover file) with
+  (* Twice as high as its frame, which is in points: a screen at 200% has two
+     pixels to each. *)
+  match
+    Option.bind c.picture (fun file -> read ~height:(plan.cover *. 2.) file)
+  with
   | Some picture -> [ Drawing.picture picture frame ]
   | None ->
       let center = (left +. right) /. 2. and middle = (top +. bottom) /. 2. in

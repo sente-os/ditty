@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Covers are sharp on a screen at 200%.
 - A new icon, drawn to Haiku's guidelines: it stands on the same floor as the
   system's own.
 - Internet radio, I, is a window to look through: stations by genre and by
