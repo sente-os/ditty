@@ -93,7 +93,9 @@ let keep ~folder ~name data =
       let name = if taken then name ^ " " ^ String.sub id 0 8 else name in
       let path = Filename.concat folder (name ^ ".wsz") in
       match
-        Out_channel.with_open_bin path (fun file -> output_string file data)
+        Out_channel.with_open_bin path (fun file ->
+            output_string file data;
+            flush file)
       with
       | () -> Ok { path; name = unescaped name; id }
       | exception Sys_error why -> Error (`Skin_folder why))

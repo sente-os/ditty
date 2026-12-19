@@ -31,6 +31,7 @@ let height_of ~rows =
 let width_of wide =
   least_width + (step * Int.max 0 ((wide - least_width + (step / 2)) / step))
 
+let beside_two = 2 * Face.height ~shaded:false
 let rows ~height = (height - top - bottom) / row_height
 
 let title_bar ~width : Canvas.box =

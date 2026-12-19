@@ -1,8 +1,8 @@
 #!/bin/bash
-NAME=ditty VERSION=0.2.0 REVISION=1
-SUMMARY="Ditty, a player that wears Winamp 2's skins"
-DESCRIPTION="Plays the songs the system can read, MP3, AAC, FLAC, Ogg and \
-WAV among them, in a skin of its own or any made for Winamp 2."
+NAME=ditty VERSION=0.2.1 REVISION=1
+SUMMARY="A music player"
+DESCRIPTION="Plays local music and internet radio, with Winamp 2 skins, \
+MilkDrop visualisations, a ten-band equaliser and a mini-player in Deskbar."
 CATEGORIES="audio"
 LICENSE="MIT" COPYRIGHT="2026 Sente"
 HOMEPAGE="https://getsente.io"
