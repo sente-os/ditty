@@ -22,6 +22,10 @@ val height_of : rows:int -> int
 (** A window's height is such that its sides are whole: for so many rows or a
     few more. *)
 
+val beside_two : int
+(** As tall as the main window above the equaliser, as Winamp 2 first opens it:
+    its sides whole. *)
+
 val rows : height:int -> int
 val control_at : width:int -> height:int -> x:int -> y:int -> control option
 val strip_control_at : width:int -> x:int -> y:int -> control option

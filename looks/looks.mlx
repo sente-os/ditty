@@ -56,7 +56,9 @@ let same_text = Option.equal String.equal
 let write path data =
   let part = path ^ ".part" in
   match
-    Out_channel.with_open_bin part (fun file -> output_string file data)
+    Out_channel.with_open_bin part (fun file ->
+        output_string file data;
+        flush file)
   with
   | () -> (
       match Sys.rename part path with

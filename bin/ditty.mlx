@@ -249,7 +249,9 @@ let own_presets () =
 
 let write_or_say path data =
   match
-    Out_channel.with_open_bin path (fun file -> output_string file data)
+    Out_channel.with_open_bin path (fun file ->
+        output_string file data;
+        flush file)
   with
   | () -> ()
   | exception Sys_error why -> ok_or_say (Filename.basename path) (Error why)
@@ -557,7 +559,9 @@ let rec make_folder path =
 
 let write path data =
   match
-    Out_channel.with_open_bin path (fun file -> output_string file data)
+    Out_channel.with_open_bin path (fun file ->
+        output_string file data;
+        flush file)
   with
   | () -> ()
   | exception Sys_error _ -> ()
@@ -975,7 +979,8 @@ let player ~net ~web ~mono_clock =
       let text = R.get kept in
       match
         Out_channel.with_open_bin list_file (fun file ->
-            output_string file text)
+            output_string file text;
+            flush file)
       with
       | () -> ()
       (* The list is then only not there at the next start. *)
@@ -1226,8 +1231,7 @@ let player ~net ~web ~mono_clock =
   let height, set_height =
     R.create_signal
       (let height = R.get height_kept in
-       if height > 0 && height < 2000 then height
-       else List_face.height_of ~rows:9)
+       if height > 0 && height < 2000 then height else List_face.beside_two)
   in
   let width_kept, keep_list_width = Setting.int "Playlist width" ~default:0 in
   let list_width, set_list_width =
@@ -2503,7 +2507,7 @@ let () =
   let about =
     {
       App.name = "Ditty";
-      version = "0.2.0";
+      version = "0.2.1";
       description = "Plays your songs, in any of Winamp 2's skins.";
       maker = "Sente";
       since = 2026;

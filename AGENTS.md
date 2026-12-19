@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Ditty is in OCaml: a program for Haiku and air/OS on guitype.
+Ditty is in OCaml: a program for Haiku on guitype.
 
 ## Commands
 

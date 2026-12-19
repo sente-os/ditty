@@ -835,6 +835,7 @@ let read path =
     | Flac_file { sound; tags } -> Some { format = Flac; tags; sound }
     | Other -> None)
 
+(* Heard here, as one that only its closing refuses would not be. *)
 let write_at path pieces =
   match
     Out_channel.with_open_gen [ Open_wronly; Open_binary ] 0o644 path (fun oc ->
@@ -842,7 +843,8 @@ let write_at path pieces =
           (fun (at, bytes) ->
             Out_channel.seek oc (Int64.of_int at);
             Out_channel.output_string oc bytes)
-          pieces)
+          pieces;
+        Out_channel.flush oc)
   with
   | () -> Ok ()
   | exception Sys_error why -> Error (`Tag why)
@@ -870,7 +872,16 @@ let write path t =
     let sound =
       String.sub data replacing (length - replacing - ending_length)
     in
-    let* () =
-      write_at path [ (0, head ^ sound ^ Option.value ending ~default:"") ]
-    in
-    Ok Sound_moved
+    let moved = head ^ sound ^ Option.value ending ~default:"" in
+    (* What is past the song's end first: a disk with no room for it leaves the
+       song as it was, and the rest takes no more. *)
+    let past = String.sub moved length (String.length moved - length) in
+    match write_at path [ (length, past) ] with
+    | Error _ as e ->
+        (match Unix.truncate path length with
+        | () -> ()
+        | exception Unix.Unix_error _ -> ());
+        e
+    | Ok () ->
+        let* () = write_at path [ (0, String.sub moved 0 length) ] in
+        Ok Sound_moved

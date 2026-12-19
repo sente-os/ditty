@@ -1,5 +1,17 @@
 # Changes
 
+## 0.2.1 (2026-12-19)
+
+A full disk no longer damages a song whose tags are changed.
+
+### Fixed
+
+- A song whose tags there is no room to write on the disk stays as it was, and
+  Ditty says so: it could lose its end. A skin, too, is kept whole or not at
+  all.
+- The playlist first opens as tall as the player and the equaliser one above
+  the other, as Winamp 2's did.
+
 ## 0.2.0 (2026-12-16)
 
 Internet radio to look through, and a song's tags to change.

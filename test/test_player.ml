@@ -1250,12 +1250,22 @@ let a_list_keeps_its_stations () =
     (Playlist.stations_of_m3u
        "#EXTINF:1,One\n/m/one.mp3\nhttp://a\n#EXTINF:-1,\nhttp://b")
 
+let list_beside_two () =
+  Alcotest.(check int)
+    "as the player and the equaliser"
+    (2 * Player.Face.height ~shaded:false)
+    List_face.beside_two;
+  Alcotest.(check int)
+    "its sides whole" List_face.beside_two
+    (List_face.height_of ~rows:(List_face.rows ~height:List_face.beside_two))
+
 let () =
   Alcotest.run "player"
     [
       ( "skins",
         [
           Alcotest.test_case "bitmaps" `Quick bitmaps;
+          Alcotest.test_case "the playlist's height" `Quick list_beside_two;
           Alcotest.test_case "bitmaps come back" `Quick bitmaps_come_back;
           Alcotest.test_case "a skin is pictured" `Quick a_skin_is_pictured;
           Alcotest.test_case "the stations are read" `Quick
