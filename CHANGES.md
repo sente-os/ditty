@@ -1,5 +1,15 @@
 # Changes
 
+## 0.2.3 (2026-12-21)
+
+Music opened while Ditty runs brings it to the front.
+
+### Fixed
+
+- Ditty comes to the front when music is opened in it while it runs: it stayed
+  behind the program it was opened from.
+- About shows the version that is installed: it showed the one before.
+
 ## 0.2.2 (2026-12-21)
 
 Ditty answers while a large folder is added.

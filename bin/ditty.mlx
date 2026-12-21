@@ -2525,7 +2525,7 @@ let () =
   let about =
     {
       App.name = "Ditty";
-      version = "0.2.1";
+      version = Version.number;
       description = "Plays your songs, in any of Winamp 2's skins.";
       maker = "Sente";
       since = 2026;
