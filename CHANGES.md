@@ -1,5 +1,18 @@
 # Changes
 
+## 0.2.2 (2026-12-21)
+
+Ditty answers while a large folder is added.
+
+### Fixed
+
+- Ditty no longer stands still while a large folder is added, or while File
+  info… reads a large song.
+- Ditty's item stays in Deskbar when an update replaces it.
+- Text stands in the middle of its buttons and fields, whatever its font.
+- Ditty says so and stops when the system names no folder for its settings, and
+  no longer goes on without one.
+
 ## 0.2.1 (2026-12-19)
 
 A full disk no longer damages a song whose tags are changed.

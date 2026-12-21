@@ -206,15 +206,22 @@ let songs_of path =
         else if is_sheet path then List.map snd (songs_of_sheet path)
         else [ path ]
 
+let system_folder which =
+  match Files.folder which with
+  | Ok path -> path
+  | Error e ->
+      prerr_endline (Files.error_to_string e);
+      exit 1
+
 let folders () : Player.Former_name.folders =
   {
-    settings = Files.folder Settings;
-    data = Files.folder Data;
-    cache = Files.folder Cache;
+    settings = system_folder Settings;
+    data = system_folder Data;
+    cache = system_folder Cache;
   }
 
 let skins_folder () =
-  List.fold_left Filename.concat (Files.folder Data) [ "Ditty"; "Skins" ]
+  List.fold_left Filename.concat (system_folder Data) [ "Ditty"; "Skins" ]
 
 let read_skin path =
   match In_channel.with_open_bin path In_channel.input_all with
@@ -235,7 +242,7 @@ let presets_of path =
       ]
   | ([] | _ :: _ :: _) as presets -> presets
 
-let presets_folder () = Filename.concat (Files.folder Settings) "Ditty presets"
+let presets_folder () = Filename.concat (system_folder Settings) "Ditty presets"
 
 let own_presets () =
   let folder = presets_folder () in
@@ -550,7 +557,7 @@ let label file (t : Tag.t) =
 (* Pictures of songs, kept so each is looked for once: an empty file is one
    that nothing has. *)
 let covers () =
-  List.fold_left Filename.concat (Files.folder Cache) [ "Ditty"; "Covers" ]
+  List.fold_left Filename.concat (system_folder Cache) [ "Ditty"; "Covers" ]
 
 let rec make_folder path =
   if not (Sys.file_exists path) then (
@@ -713,7 +720,7 @@ let player ~net ~web ~mono_clock =
   (* Where the position's thumb is held, until it is let go. *)
   let sought, set_sought = R.create_signal None in
   let list_file =
-    Filename.concat (Files.folder Settings) "Ditty playlist.m3u"
+    Filename.concat (system_folder Settings) "Ditty playlist.m3u"
   in
   let list, set_list =
     R.create_signal
@@ -1075,21 +1082,29 @@ let player ~net ~web ~mono_clock =
     ok_or_say "The skin"
       (Result.map_error Setting.error_to_string (keep_skin_file ""))
   in
+  (* A folder may hold thousands, so they are looked for on a thread of their
+     own; one request after another, so the last one's come last. *)
+  let looking = Eio.Mutex.create () in
+  let songs_of_all paths =
+    Eio.Mutex.use_ro looking (fun () ->
+        Eio_unix.run_in_systhread (fun () -> List.concat_map songs_of paths))
+  in
   let open_paths paths =
     let skins, others = List.partition is_skin paths in
     List.iter wear_or_say skins;
-    match List.concat_map songs_of others with
+    match songs_of_all others with
     | [] -> ()
     | opened ->
-        R.set set_list (Playlist.add opened Playlist.empty);
-        start 0;
+        R.batch (fun () ->
+            R.set set_list (Playlist.add opened Playlist.empty);
+            start 0);
         learn opened
   in
   App.on_open open_paths;
   let add_paths ?place paths =
     let skins, others = List.partition is_skin paths in
     List.iter wear_or_say skins;
-    let added = List.concat_map songs_of others in
+    let added = songs_of_all others in
     R.update set_list
       (match place with
       | Some place -> Playlist.insert place added
@@ -1143,7 +1158,7 @@ let player ~net ~web ~mono_clock =
   in
   let turn_visualiser () = turn visualiser_shown keep_visualiser_shown in
   let styles = lazy (styles ()) in
-  let in_turn_file = Filename.concat (Files.folder Settings) "Ditty visuals" in
+  let in_turn_file = Filename.concat (system_folder Settings) "Ditty visuals" in
   let in_turn =
     lazy
       (R.create_signal
@@ -1512,8 +1527,11 @@ let player ~net ~web ~mono_clock =
       let { file; part; _ } = source_of path in
       match Sound.read ?part file with
       | Ok song ->
-          R.set set_info None;
-          R.set set_info (Some (info_of path song));
+          (* The whole file is read for its tags. *)
+          let info = Eio_unix.run_in_systhread (fun () -> info_of path song) in
+          R.batch (fun () ->
+              R.set set_info None;
+              R.set set_info (Some info));
           Window.to_front info_shown
       | Error e ->
           ok_or_say (Filename.basename path) (Error (Sound.error_to_string e))
@@ -2147,7 +2165,7 @@ let player ~net ~web ~mono_clock =
     </Frame>
   </Palette>;
   let station_list name =
-    let file = Filename.concat (Files.folder Settings) name in
+    let file = Filename.concat (system_folder Settings) name in
     let stations, set_stations =
       R.create_signal (Station.of_file (Option.value (read file) ~default:""))
     in
@@ -2211,7 +2229,7 @@ let player ~net ~web ~mono_clock =
   in
   let stations_window () =
     let cache =
-      List.fold_left Filename.concat (Files.folder Cache) [ "Ditty"; "Logos" ]
+      List.fold_left Filename.concat (system_folder Cache) [ "Ditty"; "Logos" ]
     in
     make_folder cache;
     Stations.window ~mono_clock ~fetch:(fetch_logo web) ~ask:(fetched web)
@@ -2411,7 +2429,7 @@ let player ~net ~web ~mono_clock =
       write_or_say in_turn_file (String.concat "\n" names)
     in
     let cache =
-      List.fold_left Filename.concat (Files.folder Cache) [ "Ditty"; "Skins" ]
+      List.fold_left Filename.concat (system_folder Cache) [ "Ditty"; "Skins" ]
     in
     make_folder cache;
     let worn () = match skin_file () with "" -> None | path -> Some path in
