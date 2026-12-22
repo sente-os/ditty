@@ -12,7 +12,7 @@ mini-player opens from Deskbar.
 [![licence](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
 ![For Haiku](https://img.shields.io/badge/for-Haiku-f2cb5c)
 
-<p align="center"><img src="https://raw.githubusercontent.com/sente-os/packages/main/registry/ditty/screenshot-1.png" width="820" alt="Ditty playing a song, with its equaliser, playlist and visuals"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/sente-os/packages/main/registry/ditty/screenshot-1.png" width="820" alt="Ditty in its own skin, with its equaliser, playlist and a visualisation"></p>
 
 ## Features
 
@@ -24,11 +24,11 @@ mini-player opens from Deskbar.
 - **Tags**: a song's, read and changed in MP3 and FLAC files.
 - **In Deskbar**: a mini-player under its icon in the tray.
 
-<p align="center"><img src="https://raw.githubusercontent.com/sente-os/packages/main/registry/ditty/screenshot-2.png" width="820" alt="The skins Ditty has, to choose from"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/sente-os/packages/main/registry/ditty/screenshot-2.png" width="820" alt="Skins to choose from, the Winamp Skin Museum's among them"></p>
 
-<p align="center"><img src="https://raw.githubusercontent.com/sente-os/packages/main/registry/ditty/screenshot-3.png" width="820" alt="Ditty's visuals, to choose from"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/sente-os/packages/main/registry/ditty/screenshot-3.png" width="820" alt="Ditty's visualisations, to choose from"></p>
 
-<p align="center"><img src="https://raw.githubusercontent.com/sente-os/packages/main/registry/ditty/screenshot-5.png" width="820" alt="Internet radio, its stations by genre"></p>
+<p align="center"><img src="https://raw.githubusercontent.com/sente-os/packages/main/registry/ditty/screenshot-5.png" width="820" alt="Internet radio: the stations found for London, beside Ditty in a Winamp skin"></p>
 
 ## Install
 
