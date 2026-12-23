@@ -41,12 +41,13 @@ type plan = {
   gap : float;
 }
 
-let plan ~aspect ({ width; em; _ } : Drawing.size) =
-  let wide, cover = sides aspect in
-  let wide = Float.round (em *. wide) and cover = Float.round (em *. cover) in
+let plan ~aspect ~width ~em =
+  let least = Float.round (em *. fst (sides aspect)) in
   let line = Float.ceil (em *. 1.36) in
   let gap = Float.round (em *. 1.5) in
-  let columns = Int.max 1 (Int.of_float ((width -. gap) /. (wide +. gap))) in
+  let columns = Int.max 1 (Int.of_float ((width -. gap) /. (least +. gap))) in
+  let wide = ((width -. gap) /. Float.of_int columns) -. gap in
+  let cover = Float.round (wide /. aspect) in
   {
     em;
     columns;
@@ -60,7 +61,15 @@ let plan ~aspect ({ width; em; _ } : Drawing.size) =
 let cell { columns; wide; tall; gap; _ } i : Drawing.rect =
   let left = gap +. (Float.of_int (i mod columns) *. (wide +. gap)) in
   let top = gap +. (Float.of_int (i / columns) *. (tall +. gap)) in
-  { left; top; right = left +. wide; bottom = top +. tall }
+  {
+    left = Float.round left;
+    top;
+    right = Float.round (left +. wide);
+    bottom = top +. tall;
+  }
+
+let picture_of plan (cell : Drawing.rect) =
+  { cell with bottom = cell.top +. plan.cover }
 
 let inset ({ left; top; right; bottom } : Drawing.rect) by : Drawing.rect =
   {
@@ -70,10 +79,16 @@ let inset ({ left; top; right; bottom } : Drawing.rect) by : Drawing.rect =
     bottom = bottom -. by;
   }
 
+let frame ~aspect ~width ~em i =
+  let plan = plan ~aspect ~width ~em in
+  picture_of plan (cell plan i)
+
 let rows { columns; _ } count = (count + columns - 1) / columns
 
 let height ~aspect count (size : Drawing.size) =
-  let ({ tall; gap; em; _ } as plan) = plan ~aspect size in
+  let ({ tall; gap; em; _ } as plan) =
+    plan ~aspect ~width:size.width ~em:size.em
+  in
   let rows = rows plan count in
   if count = 0 then 14. else (gap +. (Float.of_int rows *. (tall +. gap))) /. em
 
@@ -137,7 +152,7 @@ let draw_box plan ~(read : ?height:float -> string -> Drawing.picture option)
 let draw_cover plan ~read ~lines ~selected i (c : _ cover) =
   let em = plan.em in
   let cell = cell plan i in
-  let frame = { cell with bottom = cell.top +. plan.cover } in
+  let frame = picture_of plan cell in
   let center = (cell.left +. cell.right) /. 2. in
   let outline =
     let width = Float.max 2. (Float.round (em /. 6.)) in
@@ -189,7 +204,7 @@ let make ~covers ~selected ~on_select ~on_open ?(on_delete = fun _ -> ())
     () =
   R.untrack @@ fun () ->
   let aspect = R.fixed aspect in
-  let plan = plan ~aspect in
+  let plan ({ width; em; _ } : Drawing.size) = plan ~aspect ~width ~em in
   let at_end, set_at_end = R.create_signal ~equals:Bool.equal false in
   let measured = Hashtbl.create 64 in
   let lines ~em ~wide title =

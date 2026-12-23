@@ -578,12 +578,7 @@ let window ~mono_clock ~fetch ~page skins (styles : styles) ~on_drop ~on_close =
       entry "image" (counted "All visuals" (List.length styles.all)) Styles;
     ]
   in
-  let search =
-    <Frame width=(Exactly 19.)>
-      <Text_field label="Search:" text=(R.get words) on_change=(R.set set_words)
-      />
-    </Frame>
-  in
+  let search = <Search text=(R.get words) on_change=(R.set set_words) /> in
   let has list () = match R.get list with [] -> false | _ :: _ -> true in
   let toolbar =
     <Navigator>
@@ -603,20 +598,16 @@ let window ~mono_clock ~fetch ~page skins (styles : styles) ~on_drop ~on_close =
   in
   let size = (64., 40.) in
   <Window
-    title="Skins and visuals"
-    size
-    margin=No_spacing
-    toolbar
-    shortcuts
-    on_drop
-    on_close>
+    title="Skins and visuals" size margin=No_spacing shortcuts on_drop on_close>
     <Row spacing=No_spacing>
       <Sidebar
+        resizable=true
         lines=(lines ())
         selected=(fun value -> same_page value (R.get page))
         on_select=go
       />
-      <Separator />
-      <Pages shown=(index ())>own museum turned every</Pages>
+      <Column spacing=No_spacing>
+        toolbar <Pages shown=(index ())>own museum turned every</Pages>
+      </Column>
     </Row>
   </Window>

@@ -2105,9 +2105,6 @@ let player ~net ~web ~mono_clock =
   in
   <Popover at=(R.get mini_at) on_dismiss=dismiss_mini>(mini ())</Popover>;
   let words, set_words = R.create_signal ~equals:String.equal "" in
-  let chosen, set_chosen =
-    R.create_signal ~equals:(Option.equal Int.equal) None
-  in
   (* As many as the screen has room for. *)
   let most_found = 8 in
   let found =
@@ -2118,27 +2115,16 @@ let player ~net ~web ~mono_clock =
             (Playlist.find (R.get words) (R.get list))
         else [])
   in
-  (* The first, until the arrow keys choose one that is still found. *)
-  let best =
-    R.create_memo (fun () ->
-        let places = List.map fst (R.get found) in
-        match R.get chosen with
-        | Some place when List.exists (Int.equal place) places -> Some place
-        | Some _ | None -> List.nth_opt places 0)
-  in
-  let result (place, (song : Playlist.song)) : _ Results.item =
+  let result (place, (song : Playlist.song)) =
     let icon : Icon.source =
       if Station.is_address song.path then File program
       else File (source_of song.path).file
     in
-    {
-      icon;
-      name = song.title;
-      detail = Filename.dirname song.path;
-      group = "";
-      value = place;
-    }
+    Search_panel.item
+      ~detail:(Filename.dirname song.path)
+      ~picture:(Search_panel.Icon icon) ~name:song.title place
   in
+  let radius = Search_panel.radius () in
   let play_found place =
     R.set set_finding false;
     change_selected (Playlist.select place);
@@ -2146,23 +2132,23 @@ let player ~net ~web ~mono_clock =
   in
   <Palette
     margin=No_spacing
+    radius
     shown=(R.get finding)
     on_dismiss=(fun () -> R.set set_finding false)>
-    <Frame width=(Exactly 44.)>
-      <Results
-        icon=(Icon.File program)
-        hint="Find a song in the playlist"
-        query=(R.get words)
-        on_query=(fun text ->
-                   R.set set_words text;
-                   R.set set_chosen None)
-        items=(List.map result (R.get found))
-        selected=(fun place -> Option.equal Int.equal (R.get best) (Some place))
-        on_select=(fun place -> R.set set_chosen (Some place))
-        on_open=play_found
-        empty="No such song in the playlist"
-      />
-    </Frame>
+    <Search_panel
+      picture=(Search_panel.Icon (File program))
+      hint="Find a song in the playlist"
+      query=(R.get words)
+      on_query=(R.set set_words)
+      content=(Search_panel.Items (List.map result (R.get found)))
+      same=Int.equal
+      note=(if List.is_empty (R.get found) then "No such song in the playlist"
+            else "")
+      detail_cut=Drawing.Middle
+      numbered=true
+      footer=[ ("Open", Some Key.Enter) ]
+      on_open=play_found
+    />
   </Palette>;
   let station_list name =
     let file = Filename.concat (system_folder Settings) name in

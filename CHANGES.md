@@ -1,13 +1,34 @@
 # Changes
 
-## 0.2.4 (2026-12-22)
+## 0.2.5 (2026-12-23)
 
-Its package links to its source.
+The sidebars can be dragged, and covers fill the width.
 
 ### Changed
 
-- The package names its repository on GitHub as its homepage first, which
-  HaikuDepot links to, and getsente.io second.
+- The sidebar of Internet radio, and of Skins and visuals, can be made wider
+  or narrower by the dotted line beside it. Made too narrow for names, it
+  folds to its icons, with a button on top to open it again.
+- The covers of skins and visuals grow with the window and fill its width, with
+  no empty strip on the right.
+- Finding a song in the playlist looks and works as Spotty now does.
+- The search of Internet radio is the system's text field, with a magnifying
+  glass in it, as in the other apps. A station's address can still be typed
+  there.
+- The star of a favorite station is drawn as in the other apps.
+
+### Fixed
+
+- A search of Internet radio that finds nothing says so. It said that Radio
+  Browser could not be reached.
+
+## 0.2.4 (2026-12-22)
+
+Its link in HaikuDepot opens its source on GitHub.
+
+### Changed
+
+- Ditty's link in HaikuDepot opens its page on GitHub, where its source is.
 
 ## 0.2.3 (2026-12-21)
 

@@ -1107,7 +1107,7 @@ let the_stations_are_read () =
   check "none" (Ok []) head;
   check "unreadable" (Error "Radio Browser answered what Ditty cannot read.")
     "<html>";
-  check "nothing" (Error "Radio Browser answered what Ditty cannot read.") "";
+  check "nothing, as it answers a search that finds none" (Ok []) "";
   check "one"
     (Ok
        [

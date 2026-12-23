@@ -160,7 +160,7 @@ let styles_in_turn =
       check_screen o "in turn" [ ("\"Fog\"", true); ("Bars", false) ];
       Headless.select o.t "All visuals (3)";
       check_screen o "all" [ ("Bars Fog Tunnel", true) ];
-      Headless.edit o.t ~label:"Search:" "tun";
+      Headless.edit o.t ~label:"Search" "tun";
       Headless.settle o.t;
       check_screen o "found" [ ("\"Tunnel\"", true); ("Bars", false) ];
       Headless.press o.t "Tunnel";

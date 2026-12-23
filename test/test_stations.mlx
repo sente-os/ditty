@@ -85,6 +85,7 @@ let directory url =
   else if has "tag=jazz" url && has "tagExact" url then
     Ok (head ^ rows "Jazz" 0 3)
   else if has "countrycode=FR" url then Ok (head ^ rows "Paris" 0 2)
+  else if has "=zzqqx" url then Ok ""
   else if has "name=" url then Ok (head ^ rows "Found" 0 1)
   else if has "tag=" url || has "country=" url then Error "Busy"
   else if has "offset=0&" url then Ok (head ^ rows "Popular" 0 60)
@@ -120,9 +121,13 @@ let played =
 
 let searched =
   running directory (fun o ->
-      Headless.edit o.t "nova";
+      Headless.edit o.t ~label:"Search" "nova";
       until o "Found 0";
-      Headless.edit o.t "http://b/live";
+      Headless.edit o.t ~label:"Search" "zzqqx";
+      until o "Nothing found";
+      check_screen o "nothing failed"
+        [ ("Radio Browser cannot be reached", false) ];
+      Headless.edit o.t ~label:"Search" "http://b/live";
       Headless.settle o.t;
       check_screen o "an address"
         [ ("Play this address", true); ("Found 0", false) ];

@@ -1,5 +1,5 @@
 #!/bin/bash
-NAME=ditty VERSION=0.2.4 REVISION=1
+NAME=ditty VERSION=0.2.5 REVISION=1
 SUMMARY="A music player"
 DESCRIPTION="Plays local music and internet radio, with Winamp 2 skins, \
 MilkDrop visualisations, a ten-band equaliser and a mini-player in Deskbar."
