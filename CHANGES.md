@@ -1,6 +1,6 @@
 # Changes
 
-## 0.2.5 (2026-12-23)
+## 0.2.5 (2026-12-24)
 
 The sidebars can be dragged, and covers fill the width.
 
@@ -16,6 +16,8 @@ The sidebars can be dragged, and covers fill the width.
   glass in it, as in the other apps. A station's address can still be typed
   there.
 - The star of a favorite station is drawn as in the other apps.
+- Its description in Bento and HaikuDepot is the one on its page at
+  getsente.io.
 
 ### Fixed
 

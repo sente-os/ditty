@@ -2,9 +2,9 @@
 
 **A music player for [Haiku](https://www.haiku-os.org).**
 
-Ditty plays your music, and internet radio from all over the world. Dress it in
-any Winamp 2 skin, watch visualisations that move with the music, and shape the
-sound with a ten-band equaliser. Its mini-player is always at hand in Deskbar.
+Ditty plays your music and internet radio in the spirit of Winamp 2. The skins
+and visualisations you remember are here, and the mini-player is always at hand
+in Deskbar.
 
 [![ci](https://img.shields.io/github/actions/workflow/status/sente-os/ditty/ci.yml?branch=main&label=ci)](https://github.com/sente-os/ditty/actions/workflows/ci.yml)
 [![release](https://img.shields.io/github/v/release/sente-os/ditty?label=release)](https://github.com/sente-os/ditty/releases)
