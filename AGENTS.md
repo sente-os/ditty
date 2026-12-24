@@ -22,7 +22,6 @@ radio/       a station reached over HTTP, and what it says plays
 player/      skins, its windows' faces, playlists, stations, covers
 visualiser/  MilkDrop's presets: their language and what it draws
 views/       the shelf of covers skins and visuals are on
-results/     what a search found, under its words
 looks/       the window skins and visuals are chosen in
 stations/    the window radio stations are found in
 bin/         the program; stills.ml draws the visuals' pictures

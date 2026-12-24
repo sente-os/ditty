@@ -1,8 +1,9 @@
 #!/bin/bash
-NAME=ditty VERSION=0.2.4 REVISION=1
+NAME=ditty VERSION=0.2.5 REVISION=1
 SUMMARY="A music player"
-DESCRIPTION="Plays local music and internet radio, with Winamp 2 skins, \
-MilkDrop visualisations, a ten-band equaliser and a mini-player in Deskbar."
+DESCRIPTION="Ditty plays your music and internet radio in the spirit of \
+Winamp 2. The skins and visualisations you remember are here, and the \
+mini-player is always at hand in Deskbar."
 LICENSE="MIT" COPYRIGHT="2026 Sente"
 HOMEPAGE="https://github.com/sente-os/ditty https://getsente.io"
 . "$(dirname "$0")/../lib.sh"

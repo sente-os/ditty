@@ -68,7 +68,7 @@ let covers_act_on_what_is_shown () =
       heard_is heard [];
       shelf_shows t "Contra";
       Headless.double_press t "Contra";
-      heard_is heard [ "opened Contra" ];
+      heard_is heard [ "selected Contra"; "opened Contra" ];
       R.set set_covers [];
       Headless.settle t;
       shown t [ "pages"; "  canvas \"No games Add one\"" ])
@@ -93,6 +93,25 @@ let covers_go_by_the_keys () =
       Headless.press_at t ~x:0.01 ~y:0.5;
       heard_is heard [ "selected none" ])
     ()
+
+let covers_fill_the_width () =
+  let em = 12. and gap = 18. in
+  let same = Alcotest.(check (float 1.)) in
+  for width = 160 to 1400 do
+    let width = Float.of_int width in
+    let frame i = Covers.frame ~aspect:Covers.box ~width ~em i in
+    let first = frame 0 in
+    let rec last i =
+      if Float.equal (frame (i + 1)).top first.top then last (i + 1) else i
+    in
+    same "the last ends a gap before the edge" (width -. gap)
+      (frame (last 0)).right;
+    let wide = first.right -. first.left in
+    same "in its shape" (wide /. Covers.box) (first.bottom -. first.top);
+    Alcotest.(check bool)
+      "no smaller than it was at a fixed size" true
+      (Float.compare wide 116. >= 0)
+  done
 
 let covers_draw_what_is_seen () =
   let all = List.init 20 (Printf.sprintf "c%02d") in
@@ -143,6 +162,8 @@ let () =
             covers_act_on_what_is_shown;
           Alcotest.test_case "covers go by the keys" `Quick
             covers_go_by_the_keys;
+          Alcotest.test_case "covers fill the width" `Quick
+            covers_fill_the_width;
           Alcotest.test_case "covers draw what is seen" `Quick
             covers_draw_what_is_seen;
         ] );

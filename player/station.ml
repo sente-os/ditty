@@ -285,6 +285,8 @@ type answer = { stations : t list; last : bool }
 
 let of_answer text =
   match csv text with
+  (* Nothing found is told by nothing, without the columns' names. *)
+  | [] -> Ok { stations = []; last = true }
   | columns :: rows when List.exists (String.equal "url_resolved") columns ->
       Ok
         {

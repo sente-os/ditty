@@ -227,7 +227,9 @@ let window ~mono_clock ~fetch ~ask ~cache radio ~on_close =
     | Some _, Failed, _ ->
         ("Internet radio", "Its stations come from the Internet.")
     | Some _, (More | Whole), _ ->
-        ("Nothing found", "No station has that in its name, genre or country.")
+        ( "Nothing found",
+          "No station has that in its name, genre or country. A station's \
+           address can be typed too." )
     | None, _, Favorites ->
         ("No favorites yet", "A station's star makes it a favorite.")
     | None, _, (Recent | All _) ->
@@ -276,13 +278,7 @@ let window ~mono_clock ~fetch ~ask ~cache radio ~on_close =
           entry folder (counted name (many code)) (All (Country code)))
         Station.countries
   in
-  let search =
-    <Search_field
-      hint="Search, or paste an address"
-      text=(R.get words)
-      on_change=(R.set set_words)
-    />
-  in
+  let search = <Search text=(R.get words) on_change=(R.set set_words) /> in
   let shortcuts =
     [
       (Key.Escape, fun () -> R.set set_words "");
@@ -292,19 +288,16 @@ let window ~mono_clock ~fetch ~ask ~cache radio ~on_close =
   let size = (58., 40.) in
   <Window title="Internet radio" size margin=No_spacing shortcuts on_close>
     <Row spacing=No_spacing>
-      <Frame width=(Exactly 17.5)>
-        <Sidebar
-          lines=(lines ())
-          selected=(fun value ->
-                     String.equal (typed ()) ""
-                     && same_place value (R.get place))
-          on_select=(fun place ->
-                      R.batch (fun () ->
-                          R.set set_words "";
-                          R.set set_place place))
-        />
-      </Frame>
-      <Separator />
+      <Sidebar
+        resizable=true
+        lines=(lines ())
+        selected=(fun value ->
+                   String.equal (typed ()) "" && same_place value (R.get place))
+        on_select=(fun place ->
+                    R.batch (fun () ->
+                        R.set set_words "";
+                        R.set set_place place))
+      />
       <Column spacing=No_spacing>
         <Column margin=Small>search</Column>
         <Separator />
