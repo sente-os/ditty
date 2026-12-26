@@ -1,0 +1,20 @@
+; Ditty as its package installs it, on the system itself: sente-os/packages
+; builds test_installed for Haiku and runs it in a new system, before a
+; release. It is no test of dune's, as it needs that system.
+
+(executable
+ (name test_installed)
+ (modules test_installed)
+ (libraries hey unix eio eio_main mtime alcotest))
+
+(library
+ (name hey)
+ (modules hey)
+ (libraries eio mtime))
+
+; What hey answers is read alike on any system.
+
+(test
+ (name test_hey)
+ (modules test_hey)
+ (libraries hey alcotest))
