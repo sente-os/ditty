@@ -25,7 +25,9 @@ views/       the shelf of covers skins and visuals are on
 looks/       the window skins and visuals are chosen in
 stations/    the window radio stations are found in
 bin/         the program; stills.ml draws the visuals' pictures
-test/        tests
+test/        tests; installed/ is Ditty's as its package installs it, driven by
+             `hey`: sente-os/packages runs it in a new Haiku and air/OS
+             before a release, `make test` only builds it
 package/     its package's build, icons and Deskbar item, in C++;
              sente-os/packages builds it, on Linux
 visuals.zip  the visuals; visuals_pictures.zip, their pictures
